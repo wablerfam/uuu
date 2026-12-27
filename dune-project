@@ -1,11 +1,15 @@
 (lang dune 3.20)
 
+(name uuu)
+
 ; Generates uuu.opam. make setup has opam install these dependencies
 (generate_opam_files true)
 
 (version 0.1.0)
 
 (authors wablerfam)
+
+(maintainers wablerfam)
 
 (license ISC)
 
