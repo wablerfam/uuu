@@ -1,0 +1,9 @@
+; Measures atom performance in node. Run with make perf
+
+(executable
+ (name main)
+ (modes js)
+ (js_of_ocaml
+  (flags
+   (:standard --effects=cps)))
+ (libraries brr eio eio_brr uuu))

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>uuu: react</title>
+    <!-- main.ml compiled to JavaScript by js_of_ocaml -->
+    <script defer src="main.bc.js"></script>
+    <!-- View transition animations for swapping the tab content, swapping the settings loading, and moving cards (El.view_transition ~default:"tab-content" and "settings", ~share:"card") -->
+    <style>
+      ::view-transition-old(.tab-content) { animation: 150ms ease-out both fade-out; }
+      ::view-transition-new(.tab-content) { animation: 150ms ease-in both fade-in; }
+      /* The transition type (Uuu.add_transition_type) picks the slide direction */
+      :active-view-transition-type(forward)::view-transition-new(.tab-content) { animation: 200ms ease-out both slide-from-right; }
+      :active-view-transition-type(back)::view-transition-new(.tab-content) { animation: 200ms ease-out both slide-from-left; }
+      @keyframes slide-from-right { from { opacity: 0; transform: translateX(40px); } }
+      @keyframes slide-from-left { from { opacity: 0; transform: translateX(-40px); } }
+      ::view-transition-old(.settings) { animation: 150ms ease-out both fade-out; }
+      ::view-transition-new(.settings) { animation: 150ms ease-in both fade-in; }
+      ::view-transition-group(.card) { animation-duration: 300ms; }
+      @keyframes fade-out { to { opacity: 0; } }
+      @keyframes fade-in { from { opacity: 0; } }
+    </style>
+  </head>
+  <!-- main.ml renders the page -->
+  <body></body>
+</html>

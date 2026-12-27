@@ -1,0 +1,9 @@
+; Tests atoms without a screen. Run by node with dune test
+
+(test
+ (name main)
+ (modes js)
+ (js_of_ocaml
+  (flags
+   (:standard --effects=cps)))
+ (libraries eio eio_brr uuu))

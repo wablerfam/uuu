@@ -1,0 +1,14 @@
+(executable
+ (name main)
+ (modes js)
+ (js_of_ocaml
+  (flags
+   (:standard --effects=cps)))
+ (libraries brr eio_brr uuu))
+
+; Copy index.html and account*.txt to _build too, so they can be served
+
+(rule
+ (alias default)
+ (deps index.html main.bc.js account1.txt account2.txt account3.txt)
+ (action (progn)))

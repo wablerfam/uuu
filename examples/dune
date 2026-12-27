@@ -1,0 +1,5 @@
+; Dev server that serves the examples on http://localhost:8080/
+
+(executable
+ (name serve)
+ (libraries cohttp-eio eio_main))

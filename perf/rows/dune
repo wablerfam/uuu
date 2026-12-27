@@ -1,0 +1,14 @@
+(executable
+ (name main)
+ (modes js)
+ (js_of_ocaml
+  (flags
+   (:standard --effects=cps)))
+ (libraries brr uuu))
+
+; Also copies index.html to _build for serving
+
+(rule
+ (alias default)
+ (deps index.html main.bc.js)
+ (action (progn)))

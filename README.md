@@ -1,0 +1,376 @@
+# uuu
+
+A single-page application library for OCaml 5. It builds on [Eio](https://github.com/ocaml-multicore/eio), effects, eio_brr and [Brr](https://erratique.ch/software/brr).
+
+- **State** lives in atoms that follow [Jotai](https://jotai.org)'s core semantics.
+- **Views** are plain OCaml expressions written in the shape of [htmlit](https://erratique.ch/software/htmlit).
+- **Rendering** follows [React](https://react.dev): Suspense, transitions, memo and lazy.
+- **Outside-world work** (fetching, timers, storage) is written by the app as ordinary OCaml effects and handlers. uuu only owns the frontend lifecycle: fibers, where handlers are installed, cancellation and redrawing.
+
+```ocaml
+let count_atom = Uuu.atom 0
+
+let view () =
+  let open Uuu in
+  El.div
+    [
+      El.button
+        ~at:[ At.on Brr.Ev.click (fun _ () -> Uuu.set_atom count_atom (`Update pred)) ]
+        [ El.txt "-1" ];
+      El.txtf " %d " (Uuu.get_atom count_atom);
+      El.button
+        ~at:[ At.on Brr.Ev.click (fun _ () -> Uuu.set_atom count_atom (`Update succ)) ]
+        [ El.txt "+1" ];
+    ]
+
+let () = Uuu.run ~view ()
+```
+
+> Status: experimental (0.1.0). A hobby project, written largely with AI. The API is still moving, and it is not on opam.
+
+## Acknowledgements and principles
+
+uuu is a small layer that tries hard not to invent things. It borrows from:
+
+- **Eio and eio_brr**: structured concurrency, fibers, cancellation and fiber-local bindings, running in the browser through js_of_ocaml (`--effects=cps`). Async atoms, Suspense, transitions and cancelled recomputation are all "a fiber waits, and later continues or is cancelled".
+- **Brr**: every JavaScript API is used through Brr as is. uuu does not wrap `fetch`, events, forms or anything else. Events use Brr's typed `Ev.type'`. Forms are read with `Brr_io.Form.Data` and reset with `Brr_io.Form.reset`. `Ev.prevent_default` is called directly.
+- **htmlit**: `El` and `At` have the same shape as htmlit, for example `El.div ~at:[ At.class' "x" ] [ El.txt "hi" ]`, `At.if'` and `El.splice`.
+- **Jotai**: the atom model, store, `onMount`, read/write atoms, async atoms, `Object.is` comparison and topological recomputation.
+- **React**: Suspense (merged with an error boundary), `startTransition`, `useTransition`, `<ViewTransition>`, `addTransitionType`, `memo`, `lazy`, keys and Fragments.
+
+Design rules that follow from this:
+
+- **Respect web standards.** uuu never changes the meaning of HTML or DOM APIs. Attributes are set as HTML attributes; `value` and `checked` are *initial* values, exactly as in HTML, and uuu never forces the live value back. The DOM is built so that it matches what the HTML parser would produce from the same markup:
+  - tag names are lowercased in HTML;
+  - `template` children go into `content`;
+  - a `tbody` is implied for a bare `tr` inside a `table`;
+  - svg and math elements and `xlink:` attributes get the right namespaces.
+- **No global overrides.** uuu does not touch `Printexc`, and it adds no properties to DOM elements (listeners live in a `WeakMap`). Nodes that other scripts insert into a uuu-rendered area are left alone.
+- **Follow the original APIs.** Atoms follow Jotai and rendering follows React. Anything neither library has is not added until a real example needs it.
+- **Views are plain expressions.** There is no `dyn` or signal wrapper. A view is a function that is re-run, and its result is diffed.
+
+## Installation
+
+uuu is not on opam yet. Pin it from GitHub:
+
+```sh
+opam pin add uuu git+https://github.com/wablerfam/uuu.git
+```
+
+Then add `uuu` to the `libraries` of your executable and build it with `--effects=cps`:
+
+```lisp
+(executable
+ (name main)
+ (modes js)
+ (js_of_ocaml (flags (:standard --effects=cps)))
+ (libraries eio_brr uuu))
+```
+
+## Development
+
+The repository uses a Nix dev shell with a project-local opam root.
+
+```sh
+nix develop -c make setup         # once: create .opam/ and install dependencies
+nix develop -c make perf         # performance tests (release build): atoms in node, rendering in headless Chrome
+nix develop -c make build         # build the library and examples
+nix develop -c make serve         # serve examples on http://localhost:8080/
+nix develop -c make test          # atom tests (js_of_ocaml + node)
+nix develop -c make test-browser  # headless Chrome tests for the examples
+nix develop -c make fmt           # ocamlformat
+```
+
+Executables must be compiled with js_of_ocaml's effect support:
+
+```lisp
+(executable
+ (name main)
+ (modes js)
+ (js_of_ocaml (flags (:standard --effects=cps)))
+ (libraries uuu))
+```
+
+Examples (`examples/`):
+
+| Example | Shows |
+|---|---|
+| `01_simple` | the smallest app: a primitive atom and click events |
+| `02_react` | React features: a todo (forms through `FormData` and `Form.reset`, keyed lists, `El.memo`), tabs (`Uuu.transition` with `isPending`, `El.view_transition`, `El.suspense`, Fragments with `El.splice`), cards that open with a shared-element view transition, and transition types that pick the slide direction and settings (`El.lazy'`) |
+| `03_react_jotai` | Jotai atoms in a notes app: primitive, derived, write-only and read-write atoms, async atoms, `on_mount_atom`, per-id atoms and refetching; `fieldset disabled` while saving |
+| `04_effect` | effects and handlers: the same `Find_account` effect served by a fetch handler (abortable) or by a fake one (`?fake`); failures raised into `El.suspense` and recreated with `El.key` |
+
+## Guide
+
+### Atoms
+
+```ocaml
+let count_atom = Uuu.atom 0                                  (* primitive atom *)
+let double_atom = Uuu.read_atom (fun () -> Uuu.get_atom count_atom * 2)   (* derived *)
+let reset_atom = Uuu.write_atom (fun () -> Uuu.set_atom count_atom (`Value 0))  (* write-only *)
+
+Uuu.set_atom count_atom (`Update succ)    (* Jotai: set(countAtom, c => c + 1) *)
+Uuu.set_atom count_atom (`Value 10)       (* Jotai: set(countAtom, 10) *)
+Uuu.set_atom reset_atom ()
+```
+
+- The atom type is `('value, 'arg, 'result) atom`, like Jotai's `WritableAtom<Value, Args, Result>`. `set_atom` returns the result of `write`, and it waits until `write` has finished.
+- A primitive atom takes a `'a set_state_action`, which is either `` `Value v `` or `` `Update f ``.
+- Read-only atoms have `'arg = nothing`, an empty type, so calling `set_atom` on one is a type error.
+- Values are compared like `Object.is`: strings and floats by content, everything else with `==`. Setting an equal value does not notify subscribers.
+- A read atom is computed when it is read. While it is mounted, which means something subscribes to it, it recomputes when any atom it read changes. A previous computation still running at that point is cancelled. Dependents recompute in topological order, so a diamond never mixes an old value with a new one.
+- If a read atom is read while it is unmounted, it recomputes only if a dependency changed.
+- `on_mount_atom atom f` runs `f` in a fiber while `atom` is mounted. On unmount the fiber is cancelled, so write cleanup with `Fun.protect`.
+- Atoms are only definitions; their state lives in a `store`. Use `create_store`, `default_store`, `run ~store`, and `with_store store f` for tests without a screen.
+- Inside `with_store`, `sub_atom atom f` is Jotai's `store.sub`.
+- Calling `set_atom` inside a view or a read atom raises `Invalid_argument`. Atoms that read each other in a cycle fail with `Failure`.
+
+There are no utils such as `atomFamily` or `atomWithRefresh`. Write them with plain OCaml:
+
+```ocaml
+(* atomFamily: remember one atom per id *)
+let note_atoms = Hashtbl.create 8
+let note_atom id =
+  match Hashtbl.find_opt note_atoms id with
+  | Some note_atom -> note_atom
+  | None ->
+      let note_atom = Uuu.read_atom (fun () -> Effect.perform (Find_note id)) in
+      Hashtbl.replace note_atoms id note_atom;
+      note_atom
+
+(* atomWithRefresh: read a counter atom, and bump it to refetch *)
+let refresh_atom = Uuu.atom 0
+let notes_atom = Uuu.read_atom (fun () -> ignore (Uuu.get_atom refresh_atom); Effect.perform List_notes)
+```
+
+### Async atoms, effects and handlers
+
+A read atom becomes async when it performs an effect and waits; readers simply call `get_atom`, which is Jotai's `await get(a)`. The app defines the effects, and a handler gives them meaning:
+
+```ocaml
+exception Api_error of string
+type _ Effect.t += Find_account : int -> Account.t Effect.t
+
+let with_api_account f =
+  match f () with
+  | result -> result
+  | effect Find_account id, k -> (
+      let abort = Brr.Abort.controller () in
+      let init = Brr_io.Fetch.Request.init ~signal:(Brr.Abort.signal abort) () in
+      match
+        let response = Eio_brr_io.Fetch.url ~abort ~init (Jstr.v (Printf.sprintf "account%d.txt" id)) in
+        if not (Brr_io.Fetch.Response.ok response) then raise (Api_error "not found");
+        (* ... *) account
+      with
+      | account -> Effect.Deep.continue k account
+      | exception e -> Effect.Deep.discontinue k e)
+
+let () = Uuu.run ~handler:(fun f -> with_api_account @@ fun () -> f ()) ~view ()
+```
+
+- Handler clauses are plain OCaml. Results go back with `Effect.Deep.continue k`, failures with `Effect.Deep.discontinue k e`, so the exception is raised where the effect was performed, as algebraic effects and handlers intend.
+- The model can then catch it with `try`, and its `Fun.protect ~finally` runs. If it escapes the model, the atom's computation fails and the exception reaches `El.suspense`'s `error`.
+- Cancellation is a failure too: if the computation is cancelled while the clause is waiting, `Eio.Cancel.Cancelled` is discontinued into the model, its cleanups run, and uuu drops that computation.
+- Do not raise out of a clause without resuming `k`. The exception would skip the model's `try` and `finally`.
+- Handlers are installed per fiber, for every event handler and every atom computation. They do not apply inside view functions, so views must not perform effects.
+- `get_atom` works inside handler clauses as well. In a computation, what it reads becomes a dependency.
+
+### Views
+
+```ocaml
+El.ul
+  (List.map (fun todo -> El.key (string_of_int todo.id) (El.memo todo_view todo)) todos)
+```
+
+- `El`, `At`, `El.splice` (React's Fragment), `El.unsafe_raw` and `At.if'` work as in htmlit.
+- `El.key k node` pairs a node with the previous render, React's `key`. A key on text or a splice wraps it in its own region.
+- Keyed children are moved with a longest-increasing-subsequence pass, so the fewest DOM nodes move. Moves use `moveBefore` where the browser has it, so focus, iframes and playing media survive a reorder.
+- The view and the inside of every `El.suspense`, `El.memo` and `El.lazy'` are *regions*. A region re-runs when an atom it read changes, and only its diff reaches the DOM.
+
+### Events
+
+```ocaml
+At.on Brr.Ev.click (fun _ () -> Uuu.set_atom count_atom (`Update succ))
+
+At.on Brr_io.Form.Ev.submit (fun ev ->
+    Brr.Ev.prevent_default ev;                       (* runs while the event is dispatched *)
+    let form = Brr_io.Form.of_el (Brr.El.of_jv (Brr.Ev.target_to_jv (Brr.Ev.current_target ev))) in
+    let title = (* read Brr_io.Form.Data.of_form form *) "..." in
+    Brr_io.Form.reset form;
+    fun () -> Uuu.set_atom add_todo_atom title)    (* runs later in its own fiber *)
+```
+
+The handler has two stages.
+
+- **`f ev` runs synchronously during dispatch.** This is where to call `prevent_default` and `stop_propagation`, and to read `dataTransfer`, `clipboardData`, `currentTarget` or form data.
+- **The returned function runs later in a fiber.** There it can `get_atom`, `set_atom`, perform effects and wait.
+
+Events are queued in order and never dropped, and handlers run concurrently. Each element gets real listeners, so bubbling and the ordering with non-uuu listeners are exactly the DOM's. Several handlers for the same event on one element all run.
+
+`At.on ?capture ?once ?passive` passes the addEventListener options through, as Brr's `Ev.listen_opts` does.
+
+### Refs
+
+```ocaml
+let focus_ref el = Brr.El.set_has_focus true el; fun () -> ()
+
+El.input ~at:[ At.ref focus_ref ] ()
+```
+
+`At.ref f` calls `f el` once the element is in the document, children first, like React's ref callback. The returned cleanup runs when the element goes away or `f` changes. An inline function is a new function on every render, so it is detached and called again each time, as in React; use a top-level function to call it once. While a suspense hides its content, the refs inside are cleaned up, and they are called again once the content is shown, as in React.
+
+### Suspense, errors and transitions
+
+```ocaml
+El.suspense
+  ~fallback:(El.p [ El.txt "loading" ])
+  ~error:(function Api_error m -> El.p [ El.txt m ] | e -> El.p [ El.txt (Printexc.to_string e) ])
+  (fun () -> let account = Uuu.get_atom account_atom in El.p [ El.txt account.name ])
+```
+
+- While anything inside it waits, including inside `El.memo`, a suspense shows `fallback`. Content it already revealed is hidden with `display: none`, not destroyed, so typed input and scroll position survive. When the wait ends, it is shown again.
+- An exception inside a suspense is rendered with `error`, and the suspense stays in the error state until it is recreated, as with React's ErrorBoundary. To retry, recreate it with `El.key`.
+- Expected failures that the user fixes on the spot, such as a rejected save, are returned as values. Failures to load raise.
+- Waiting or errors inside `fallback` itself go to the outer suspense.
+- `Uuu.start_transition (fun () -> Uuu.set_atom ...)` is React's `startTransition`. Regions redrawn only by updates inside a transition wait until nothing they read is pending, and then commit together. Already-revealed suspense boundaries keep their content instead of showing `fallback`, and the parts outside them do not update early.
+- Urgent updates still show fallbacks, and new boundaries still show their fallback.
+- `let pending_atom, start = Uuu.transition ()` is React's `useTransition`. `start f` runs `f` as a transition, and `pending_atom` stays `true` until `f` returns and every region it redraws has been drawn, including while `f` waits, as in React 19's async transitions. Setting it is an urgent update, so a "loading" hint shows at once while the old content stays.
+
+### View transitions
+
+```ocaml
+El.view_transition ~default:"tab-content" (El.div [ content ])
+```
+
+```css
+::view-transition-old(.tab-content) { animation: 150ms ease-out both fade-out; }
+::view-transition-new(.tab-content) { animation: 150ms ease-in both fade-in; }
+```
+
+- `El.view_transition ?name ?default ?enter ?exit ?share ?update ?on_enter ?on_exit ?on_share ?on_update node` is React's `<ViewTransition>`, built on the browser's `document.startViewTransition`.
+- Only redraws from `start_transition` and `Uuu.transition`, and suspense reveals (a boundary replacing its `fallback` with content), animate. Other urgent updates draw as usual.
+- Shared elements: when an element named `name` leaves and a new one with the same `name` appears (a card in a list opening into a detail view), the browser morphs one into the other, and the new one gets the `share` class. Two elements with the same name on screen at once make the browser skip the transition.
+- Wrapping a suspense (or a memo) applies to the top elements of both its content and its `fallback`. With a `name`, fallback and content share it and cross-fade as one `update`; without one, the fallback exits and the content enters.
+- During the transition, the elements get `view-transition-name` (`name`, or one generated per element) and `view-transition-class`: `exit` for the old snapshot, then `enter` for new elements and `update` for kept ones whose content or position changed (unchanged ones get no class), falling back to `default`. Their inline style is restored afterwards.
+- `Uuu.add_transition_type name` is React's `addTransitionType`: inside a transition it adds a type, which is passed to `startViewTransition`, so CSS can match `:active-view-transition-type(name)`. Use that selector for per-type animations instead of React's per-type class objects.
+- `on_enter`, `on_exit`, `on_share` and `on_update` are React's `onEnter` and friends. Once the browser starts animating, each is called with the element's `view-transition-name` and the transition types, and the function it returns runs when the animation finishes. Animate the pseudo-elements (`::view-transition-new(name)`, ...) with Web Animations or CSS. Skipped transitions call nothing.
+- Animations are plain CSS on `::view-transition-old` / `::view-transition-new`. Without view transition support, the update is drawn directly.
+
+### memo and lazy
+
+- `El.memo ?equal render arg` skips re-rendering while `render` is the same function (`==`) and `arg` is equal. The default `equal` is React's shallow comparison: record and tuple fields are compared like `Object.is`.
+- Atoms read inside a memo are subscribed there, so only the memo redraws.
+- A memo is not a boundary. Waits and errors go to the nearest suspense.
+- `El.lazy' load` is React's `lazy`. The first render runs `load ()` inside a read atom, so handlers apply and the nearest suspense waits. The loaded view function is then remembered by the store. `lazy` is an OCaml keyword, hence the prime.
+
+## Compatibility
+
+### Jotai
+
+| Jotai | uuu |
+|---|---|
+| `atom(init)` | `Uuu.atom init` |
+| `atom(read)` | `Uuu.read_atom read` |
+| `atom(null, write)` | `Uuu.write_atom write` |
+| `atom(read, write)` | `Uuu.read_write_atom read write` |
+| `get` in read/write | `Uuu.get_atom` (an effect) |
+| `set` in write, `store.set` | `Uuu.set_atom` (returns write's result) |
+| `set(a, prev => next)` | `` Uuu.set_atom a (`Update f) `` |
+| async atom, `await get(a)` | perform an effect and wait in `read`; `get_atom` waits |
+| `signal` (abort) | Eio cancellation |
+| `atom.onMount` | `Uuu.on_mount_atom` (a fiber; cleanup with `Fun.protect`) |
+| `createStore`, `getDefaultStore` | `Uuu.create_store`, `Uuu.default_store` |
+| `store.get` / `set` / `sub` | `get_atom` / `set_atom` / `sub_atom` inside `Uuu.with_store` |
+| `Object.is` equality | the same: strings and floats by content, others `==` |
+| `Provider` | none; pass `~store` to `Uuu.run` |
+| `jotai/utils` | not provided; see the guide for plain-OCaml versions |
+
+Differences:
+- `set_atom` always waits for `write` to finish, like `await set(...)`.
+- Calling `set_atom` on a read-only atom is a type error, not a runtime error.
+- `onMount` is a fiber, not a function that receives a setter and returns a cleanup.
+
+### React
+
+| React | uuu |
+|---|---|
+| JSX / elements | `El` / `At` (htmlit) |
+| Fragment, `<Fragment key>` | `El.splice`, `El.key k (El.splice ...)` |
+| `key` | `El.key` |
+| `onClick` etc. | `At.on Brr.Ev.click (fun ev -> ... fun () -> ...)` |
+| `onClickCapture` | `At.on ~capture:true Brr.Ev.click ...` |
+| `ref` callback (with cleanup) | `At.ref (fun el -> ... fun () -> ...)` |
+| `memo(Component, arePropsEqual)` | `El.memo ?equal render arg` (default shallow equality) |
+| `<Suspense fallback>` + ErrorBoundary | `El.suspense ~fallback ~error` |
+| `startTransition` | `Uuu.start_transition` |
+| `useTransition` (`[isPending, startTransition]`) | `let pending_atom, start = Uuu.transition ()` |
+| `lazy` | `El.lazy'` |
+| `<ViewTransition>` | `El.view_transition` |
+| `addTransitionType` | `Uuu.add_transition_type` |
+
+Differences:
+- Suspense and the error boundary are a single construct.
+- Atoms hold one value, so an urgent redraw during a transition already sees the new state. A region that reads both `pending_atom` and the changed atom (the tab buttons, say) updates at once, while the regions waiting for the transition keep their old content. React would render the urgent pass with the old state.
+- Updates after a wait inside `start_transition` stay in the transition. React 19 would need them wrapped again.
+- `lazy` does not split code; `load` is whatever the app's handler does.
+- `El.view_transition` takes class names as strings; per-type classes are written in CSS with `:active-view-transition-type()`. Callbacks get the view transition name instead of React's instance object, since Brr has no Web Animations binding.
+- There are no Fragment refs. Reach the elements with `At.ref` on each.
+- There are no components, hooks or local component state. State lives in atoms, and memo, suspense and lazy are view functions.
+
+## Architecture
+
+All of this lives in `lib/`, about 1,600 lines. The public surface is `lib/uuu.mli`; the other modules are internal to the library.
+
+### Atoms and stores
+
+- **Definitions and state.** An atom is a definition: an `id`, a `make` that creates its per-store state, a `write`, and an optional `on_mount`. A store maps atom ids to state. That state holds a result promise, a version, the number of waiters, the subscribers, and `start`, `mount`, `unmount` and `abandon`.
+- **Current store.** The current store is a fiber-local binding (`Eio.Fiber.with_binding`). Event handlers, computations and draws all inherit it.
+- **Reading.** `get_atom` is the effect `Get`. Computations, draws and event fibers handle it.
+  - Computations and draws subscribe to what they read.
+  - Event handlers read without subscribing.
+  - `Get` is handled outside the app's handler, so it also works inside handler clauses.
+- **Computation.** A read atom computes in its own fiber inside `Eio.Cancel.sub`. Recomputing cancels the previous run and keeps feeding the same pending promise, so waiters are never stranded.
+  - Previous subscriptions are held until the new run finishes, so atoms read after an await do not flap between unmount and mount.
+  - A table of what each computation is waiting on detects cycles.
+- **Propagation.** When a value changes, `announce` sorts the dependent read atoms topologically and recomputes each stale one once. Only then does it notify views and `sub_atom` listeners.
+- **Ending a store.** `with_store` cancels its fibers when it ends and abandons in-flight work, so a store can be reused.
+
+### Rendering
+
+- **Regions.** A region is drawn between two comment markers, so no wrapper element is needed. That keeps lists and tables valid HTML.
+  - Each draw runs the view function in a fiber and subscribes to what it reads.
+  - Redraws are batched after `Eio.Fiber.yield` and run outer regions first.
+- **Diffing.** The previous tree of instances is diffed against the new one.
+  - Text nodes are updated in place.
+  - Elements with the same tag and key are kept, and their attributes and children are diffed.
+  - Children are matched by key, or, without one, by their slot: their position before flattening, with nested splices addressed by path, so an `El.void` keeps its place like React's `null` and siblings after a conditional child are not recreated. Moves use a longest increasing subsequence.
+  - Foreign nodes are left in place.
+- **Attributes** are set in parser order: `type` first, `src` last. Namespaced attributes are set with `setAttributeNS`. Properties are never synchronised. The one exception is `muted` on creation, because the parser creates media elements with it.
+- **Suspense.** Waits and errors inside memo and keyed regions are passed to the nearest suspense, which handles them after its own draw. Revealed content is hidden with `display: none`, and restored once the wait ends.
+- **Transitions.** Regions redrawn only by transition updates are dry-run first: their view functions run without touching the DOM. When nothing they read is pending any more, all of them are drawn in one synchronous pass. View functions only read atoms, so a dry run has no effects.
+- **Events.** Each element gets one real listener per event name, stored in a `WeakMap`. The synchronous stage runs inside the listener. The returned action goes onto an `Eio.Stream`, and `run` spawns a fiber for each action in order.
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `lib/uuu.ml`, `lib/uuu.mli` | the library's main module and its public interface |
+| `lib/atom.ml` | atoms and stores |
+| `lib/node.ml` | the view tree built by `El` and `At` |
+| `lib/render.ml` | drawing regions and diffing against the DOM |
+| `lib/at.ml`, `lib/el.ml` | the `At` and `El` builders (htmlit-style) |
+| `examples/` | examples and a small dev server (`serve.ml`, cohttp-eio) |
+| `perf/` | performance tests: atom propagation in node (`atom/`) and js-framework-benchmark operations in headless Chrome (`rows/`, `browser.mjs`) |
+| `test/atom/` | atom tests, run in node through `Uuu.with_store` |
+| `test/pages/` | pages that exercise the renderer (`regions`, `dom`) |
+| `test/browser.mjs` | headless Chrome checks over the examples and test pages (DevTools Protocol) |
+
+## Not yet
+
+- Performance comparisons. `make perf` measures uuu alone; comparing it against React + Jotai and fine-grained approaches such as Lwd, is still to do. A read-atom recompute costs about 9 µs in a release build: about 7 µs of CPS (closures and GC) and 1.5 µs for the fiber each computation runs in; building the app with `--effects=double-translation` makes the JS 23–28% larger without speeding up the atom benchmarks.
+- Real code splitting for `lazy`.
+- Server rendering and hydration.
+
+## License
+
+ISC. See [LICENSE](LICENSE).

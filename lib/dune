@@ -1,0 +1,7 @@
+; An SPA library using Eio and effects. uuu.mli narrows the public API. uuu.ml gathers atom.ml, at.ml and el.ml; node.ml and render.ml are internal.
+
+(library
+ (name uuu)
+ (public_name uuu)
+ (modes byte)
+ (libraries brr eio eio_brr))
