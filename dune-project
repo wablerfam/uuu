@@ -27,6 +27,10 @@
   (ocaml
    (>= 5.5))
   (cohttp-eio :with-dev-setup)
+  (qcheck-stm
+   (and
+    :with-dev-setup
+    (>= 0.10)))
   (eio_main :with-dev-setup)
   (ocaml-lsp-server :with-dev-setup)
   (ocamlformat

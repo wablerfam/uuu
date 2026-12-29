@@ -1,0 +1,8 @@
+; uuu.stm: qcheck-stm tests of atoms. Built only when qcheck-stm is installed
+
+(library
+ (name uuu_stm)
+ (public_name uuu.stm)
+ (optional)
+ (modes byte)
+ (libraries eio uuu qcheck-core qcheck-stm.stm qcheck-stm.sequential))
