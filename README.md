@@ -128,21 +128,13 @@ Uuu.set_atom reset_atom ()
 - Inside `with_store`, `spawn f` runs `f` in its own fiber the way a click runs an event handler, and `settle ()` waits until no fiber can run (every computation and action has finished or waits on something, such as an `Eio.Promise`), so tests can drive atoms step by step without timing.
 - Inside `with_store`, `render_tree view` renders the view without the DOM and returns what a first draw shows, like React's test renderer: a suspense whose content waits shows its `fallback`, and one whose content raises shows its `error`. Tests can check what the screen shows for a state.
 - `loadable atom` is Jotai's `loadable`: a read atom that never waits, `` `Loading `` while `atom` is computing, then `` `Has_data v `` or `` `Has_error e ``. Tests can read whether an atom is still waiting.
+- `let family, remove = atom_family make` is Jotai's `atomFamily`: `family param` makes `make param` once and returns the same atom after that, and `remove param` forgets it. Params are compared structurally, not with `Object.is`.
+- Fibers switch only when one waits. Reading with `get_atom` and then writing with `set_atom`, with no wait in between, is never interleaved with another event handler, so a step function can read a state and set the next one without two clicks both seeing the old state.
 - Calling `set_atom` inside a view or a read atom raises `Invalid_argument`. Atoms that read each other in a cycle fail with `Failure`.
 
-Apart from `loadable`, there are no utils such as `atomFamily` or `atomWithRefresh`. Write them with plain OCaml:
+Apart from `loadable` and `atom_family`, there are no utils such as `atomWithRefresh`. Write them with plain OCaml:
 
 ```ocaml
-(* atomFamily: remember one atom per id *)
-let note_atoms = Hashtbl.create 8
-let note_atom id =
-  match Hashtbl.find_opt note_atoms id with
-  | Some note_atom -> note_atom
-  | None ->
-      let note_atom = Uuu.read_atom (fun () -> Effect.perform (Find_note id)) in
-      Hashtbl.replace note_atoms id note_atom;
-      note_atom
-
 (* atomWithRefresh: read a counter atom, and bump it to refetch *)
 let refresh_atom = Uuu.atom 0
 let notes_atom = Uuu.read_atom (fun () -> ignore (Uuu.get_atom refresh_atom); Effect.perform List_notes)
@@ -321,6 +313,7 @@ module Test = Uuu_stm.Make (Shop_test)
 | `Object.is` equality | the same: strings and floats by content, others `==` |
 | `Provider` | none; pass `~store` to `Uuu.run` |
 | `loadable` (`jotai/utils`) | `Uuu.loadable` |
+| `atomFamily` (`jotai/utils`) | `let family, remove = Uuu.atom_family make` |
 | other `jotai/utils` | not provided; see the guide for plain-OCaml versions |
 
 Differences:

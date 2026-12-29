@@ -530,6 +530,56 @@ let trees () =
       check "render_tree: once computed, the content, with the current values"
         (render_tree view = root [ Tree_text "b"; Tree_text "7"; Tree_text "broken" ]))
 
+let families () =
+  let made = Stdlib.ref 0 in
+  let count_atom = Uuu.atom 1 in
+  let family, remove =
+    Uuu.atom_family (fun (i, name) ->
+        incr made;
+        Uuu.read_atom (fun () -> (i * Uuu.get_atom count_atom, name)))
+  in
+  test (fun () ->
+      check "atom_family: the same param gives the same atom"
+        (family (1, "a") == family (1, "a") && !made = 1);
+      check "atom_family: params are compared structurally"
+        (family (1, String.make 1 'a') == family (1, "a"));
+      check "atom_family: another param gives another atom" (family (2, "a") != family (1, "a"));
+      check "atom_family: the atom reads as made" (Uuu.get_atom (family (2, "a")) = (2, "a"));
+      let before = family (1, "a") in
+      remove (1, "a");
+      check "atom_family: after remove, a new atom" (family (1, "a") != before))
+
+let no_interleaving () =
+  let count_atom = Uuu.atom 0 in
+  test (fun () ->
+      let go, ready = Eio.Promise.create () in
+      let increment () =
+        Eio.Promise.await go;
+        let count = Uuu.get_atom count_atom in
+        Uuu.set_atom count_atom (`Value (count + 1))
+      in
+      let (_ : unit -> unit) = Uuu.spawn increment in
+      let (_ : unit -> unit) = Uuu.spawn increment in
+      Eio.Promise.resolve ready ();
+      Uuu.settle ();
+      check "set_atom: with no wait after get_atom, two actions do not interleave"
+        (Uuu.get_atom count_atom = 2));
+  test (fun () ->
+      Uuu.set_atom count_atom (`Value 0);
+      let go, ready = Eio.Promise.create () in
+      let increment () =
+        Eio.Promise.await go;
+        let count = Uuu.get_atom count_atom in
+        Eio.Fiber.yield ();
+        Uuu.set_atom count_atom (`Value (count + 1))
+      in
+      let (_ : unit -> unit) = Uuu.spawn increment in
+      let (_ : unit -> unit) = Uuu.spawn increment in
+      Eio.Promise.resolve ready ();
+      Uuu.settle ();
+      check "set_atom: a wait between get_atom and set_atom lets another action in"
+        (Uuu.get_atom count_atom = 1))
+
 let () =
   Eio_brr.start @@ fun () ->
   List.iter
@@ -555,6 +605,8 @@ let () =
       testing;
       loadables;
       trees;
+      families;
+      no_interleaving;
     ];
   if !failures > 0 then (
     Printf.printf "%d failed\n" !failures;

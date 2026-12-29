@@ -639,6 +639,19 @@ let loadable : type v a r. (v, a, r) atom -> (v loadable, nothing, unit) atom =
       Ids.replace loadables target.id (Obj.repr loadable);
       loadable
 
+(* Jotai's atomFamily. One atom per param, kept until removed. Params are compared structurally (Hashtbl) *)
+let atom_family make =
+  let atoms = Hashtbl.create 8 in
+  let get param =
+    match Hashtbl.find_opt atoms param with
+    | Some atom -> atom
+    | None ->
+        let atom = make param in
+        Hashtbl.replace atoms param atom;
+        atom
+  in
+  (get, Hashtbl.remove atoms)
+
 (* React's useTransition. pending_atom is true until f passed to start finishes and the regions redrawn by set inside f are drawn (also while f waits, as in React's async transitions).
    Setting it true is an update outside the transition, so it is drawn right away *)
 let transition () =

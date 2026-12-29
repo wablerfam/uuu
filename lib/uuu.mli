@@ -65,6 +65,17 @@ val loadable : ('value, 'arg, 'result) atom -> ('value loadable, nothing, unit) 
     the computation ends. Reading it never waits, so no {!El.suspense} shows its [fallback] for it.
     The same [atom] always gives the same loadable atom *)
 
+val atom_family :
+  ('param -> ('value, 'arg, 'result) atom) ->
+  ('param -> ('value, 'arg, 'result) atom) * ('param -> unit)
+(** [let family, remove = atom_family make] is Jotai's [atomFamily]. [family param] is the atom
+    [make param], made the first time and the same atom after that (an atom made again would be a
+    new atom with its own state, so a suspense reading it would wait from the start each time).
+    [remove param] forgets it ([family.remove(param)]), and the next [family param] makes a new one.
+    Params are compared structurally ([=], with [Hashtbl]) instead of Jotai's [Object.is], so a
+    tuple or record built again finds the same atom; params must not contain functions. Create it at
+    the top level *)
+
 val on_mount_atom : ('value, 'arg, 'result) atom -> (unit -> unit) -> unit
 (** [on_mount_atom atom f] runs [f ()] in its own fiber only while [atom] is mounted (Jotai's
     onMount). It is stopped on unmount ([Eio.Cancel.Cancelled] is raised), so write cleanup with
@@ -107,7 +118,14 @@ val set_atom : ('value, 'arg, 'result) atom -> 'arg -> 'result
     holds a value it replaces the value; for a write atom it calls [write arg] and waits until the
     write finishes. Call it inside an event handler, a [write], or {!on_mount_atom}. Calling it
     inside a render function or a read atom's [read] raises [Invalid_argument], since redrawing or
-    recomputing would never stop *)
+    recomputing would never stop.
+
+    Event handlers, writes and {!on_mount_atom} actions each run in a fiber, and fibers switch only
+    when one waits (as in Eio). So reading with {!get_atom} and then writing with [set_atom], with
+    no wait in between, is never interleaved with another of them: nothing else writes between the
+    read and the write. [get_atom] waits only on an atom that is still computing; effects answered
+    by a handler and [Eio] operations may wait. A step function can therefore read a state, compute
+    the next one and set it, and two clicks cannot both see the old state *)
 
 val sub_atom : ('value, 'arg, 'result) atom -> (unit -> unit) -> unit -> unit
 (** [sub_atom atom f] subscribes to [atom] in the current store and calls [f ()] each time its value
