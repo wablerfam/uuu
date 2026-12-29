@@ -8,7 +8,7 @@ license: "ISC"
 homepage: "https://github.com/wablerfam/uuu"
 bug-reports: "https://github.com/wablerfam/uuu/issues"
 depends: [
-  "dune" {>= "3.20"}
+  "dune" {>= "3.25"}
   "brr"
   "eio"
   "eio_brr"
