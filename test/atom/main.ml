@@ -186,7 +186,7 @@ let handler_wait () =
       check "handler: a recompute while waiting in a clause still receives the new result"
         (Uuu.get_atom double_atom = 4);
       check "handler: the previous computation waiting in a clause is stopped" (!finished = [ 2 ]));
-  (* Even if stopped by an unmount while waiting in a clause, the next read recomputes *)
+  (* Unmounted while waiting in a clause, the computation goes on (as in Jotai), and the next read uses its value *)
   test ~handler:with_slow (fun () ->
       finished := [];
       let unsubscribe = Uuu.sub_atom double_atom (fun () -> ()) in
@@ -195,8 +195,10 @@ let handler_wait () =
       sleep 50;
       let before = !finished in
       let value = Uuu.get_atom double_atom in
-      check "handler: stopped while waiting in a clause, the next read recomputes"
-        (before = [] && value = 2 && !finished = [ 1 ]))
+      check
+        "handler: unmounted while waiting in a clause, the computation goes on and the next read \
+         does not recompute"
+        (before = [ 1 ] && value = 2 && !finished = [ 1 ]))
 
 (* While recomputing, atoms read by the previous computation are not unmounted (including atoms read after a wait) *)
 let no_flapping () =

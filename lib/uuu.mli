@@ -41,8 +41,9 @@ val read_atom : (unit -> 'a) -> ('a, nothing, unit) atom
     While a render function or a mounted atom subscribes to it (while it is mounted), each time an
     atom read with {!get_atom} inside it changes, the previous computation is stopped (Eio
     cancellation; a fetch given an abort signal is aborted too) and it is computed again. When it
-    has no more subscribers (when it is unmounted), it unsubscribes from its dependencies and stops
-    any computation in progress. A finished value is kept, and when it is read again it is
+    has no more subscribers (when it is unmounted), it unsubscribes from its dependencies, and a
+    computation in progress goes on (as Jotai does not abort a pending promise on unmount; it is
+    stopped only when it is computed again). Its value is kept, and when it is read again it is
     recomputed only if its dependencies changed (same as Jotai) *)
 
 val write_atom : ('arg -> 'result) -> (unit, 'arg, 'result) atom
@@ -63,7 +64,7 @@ val unwrap : ('value, 'arg, 'result) atom -> ('value option, 'arg, 'result) atom
     so no {!El.suspense} shows its [fallback] for it. Writing it writes [atom]. The same [atom]
     always gives the same unwrapped atom. A computation it is waiting for goes on when it is
     unmounted, and its value is kept for the next read (as Jotai keeps a pending promise when an
-    atom is unmounted; unlike {!read_atom}'s own unmount, which stops it) *)
+    atom is unmounted) *)
 
 val atom_family :
   ('param -> ('value, 'arg, 'result) atom) ->

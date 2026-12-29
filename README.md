@@ -121,7 +121,7 @@ Uuu.set_atom reset_atom ()
 - Read-only atoms have `'arg = nothing`, an empty type, so calling `set_atom` on one is a type error.
 - Values are compared like `Object.is`: strings and floats by content, everything else with `==`. Setting an equal value does not notify subscribers.
 - A read atom is computed when it is read. While it is mounted, which means something subscribes to it, it recomputes when any atom it read changes. A previous computation still running at that point is cancelled. Dependents recompute in topological order, so a diamond never mixes an old value with a new one.
-- If a read atom is read while it is unmounted, it recomputes only if a dependency changed.
+- When a read atom is unmounted, a computation still running goes on, as Jotai does not abort a pending promise on unmount. If it is read while unmounted, it recomputes only if a dependency changed.
 - `on_mount_atom atom f` runs `f` in a fiber while `atom` is mounted. On unmount the fiber is cancelled, so write cleanup with `Fun.protect`.
 - Atoms are only definitions; their state lives in a `store`. Use `create_store`, `default_store`, `run ~store`, and `with_store store f` for tests without a screen.
 - Inside `with_store`, `sub_atom atom f` is Jotai's `store.sub`.

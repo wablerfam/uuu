@@ -18,14 +18,13 @@ type subscriber = {
 type subscription = { subscriber : subscriber; mutable active : bool }
 
 (* The state of one atom in a store. value is a promise of the result (a value, or the exception the computation raised), None if not computed yet.
-   version grows each time the value changes, and waiting counts those awaiting the promise. subscriptions holds the subscriptions (newest first, inactive ones mixed in); total is their count and live the active count. With at least one, the atom is mounted (as in Jotai).
+   version grows each time the value changes. subscriptions holds the subscriptions (newest first, inactive ones mixed in); total is their count and live the active count. With at least one, the atom is mounted (as in Jotai).
    start is called before reading (for a read atom, it computes if not computed yet or if a dependency changed).
    mount and unmount add and remove a read atom's subscriptions to its dependencies. stop_on_mount stops the on_mount action.
    abandon drops in-flight computations and subscriptions when with_store ends (the next use starts fresh) *)
 type ('value, 'arg) state = {
   mutable value : ('value, exn) result Eio.Promise.t option;
   mutable version : int;
-  mutable waiting : int;
   mutable subscriptions : subscription list;
   mutable total : int;
   mutable live : int;
@@ -153,8 +152,7 @@ let notify state value =
   state.value <- Some value;
   announce state
 
-(* Read an atom's value. For a read atom, this starts the computation. Wait if it is computing; raise its exception if it failed.
-   waiting counts while waiting (unmount does not stop the computation while something waits on it; stopping would strand the waiters) *)
+(* Read an atom's value. For a read atom, this starts the computation. Wait if it is computing; raise its exception if it failed *)
 let value_of store atom =
   let state = state_of store atom in
   state.start ();
@@ -163,10 +161,7 @@ let value_of store atom =
       let result =
         match Eio.Promise.peek promise with
         | Some result -> result
-        | None ->
-            state.waiting <- state.waiting + 1;
-            Fun.protect ~finally:(fun () -> state.waiting <- state.waiting - 1) @@ fun () ->
-            Eio.Promise.await promise
+        | None -> Eio.Promise.await promise
       in
       match result with Ok value -> value | Error e -> raise e)
   | None -> failwith "Uuu.get_atom on an atom that has no value yet"
@@ -338,7 +333,6 @@ let value_state value =
     {
       value = Some (Eio.Promise.create_resolved (Ok value));
       version = 0;
-      waiting = 0;
       subscriptions = [];
       total = 0;
       live = 0;
@@ -407,7 +401,7 @@ let rec reaches waits (from : int) target =
        (Option.value ~default:[] (Ids.find_opt waits from))
 
 (* A read-write atom. read is computed when the atom is read. While mounted, each change to an atom read with get inside stops the previous computation and recomputes.
-   On unmount, the subscriptions to dependencies are removed and an in-flight computation is stopped. If read while unmounted, it recomputes only if a dependency changed.
+   On unmount, the subscriptions to dependencies are removed; an in-flight computation goes on (as in Jotai). If read while unmounted, it recomputes only if a dependency changed.
    read may perform effects *)
 let read_write_atom read write =
   let id = new_id () in
@@ -431,7 +425,6 @@ let read_write_atom read write =
       {
         value = None;
         version = 0;
-        waiting = 0;
         subscriptions = [];
         total = 0;
         live = 0;
@@ -441,15 +434,9 @@ let read_write_atom read write =
           (fun () ->
             unsubscribes := List.map (fun dep -> dep.subscribe_dep subscriber) !deps;
             if stale () then compute ());
-        (* Even mid-computation, if something waits (an event handler, a draw, another atom's computation), finish instead of stopping *)
-        unmount =
-          (fun () ->
-            unsubscribe_all ();
-            if !computing && state.waiting = 0 then (
-              !stop ();
-              computing := false;
-              pending := None;
-              state.value <- None));
+        (* A computation in progress goes on, and its value is kept for the next read (as Jotai does not abort a pending
+           promise on unmount; it is stopped only when it is computed again) *)
+        unmount = (fun () -> unsubscribe_all ());
         stop_on_mount = (fun () -> ());
         abandon =
           (fun () ->
@@ -468,7 +455,6 @@ let read_write_atom read write =
             state.total <- 0;
             state.live <- 0;
             state.mounted <- false;
-            state.waiting <- 0;
             state.stop_on_mount <- (fun () -> ()));
       }
     (* What is passed when subscribing to dependencies. When a value changes, the notifier calls refresh in dependency order *)
@@ -678,9 +664,8 @@ let store_ref init =
   }
 
 (* Jotai's unwrap. An atom that peeks at target: None while it is computing, then Some value, and its failure is raised
-   where it is read. While target computes, a fiber waits for the result and bumps tick, which recomputes it. The wait
-   counts as waiting on the target (value_of), so unmounting does not stop the target's computation and strand the wait.
-   last is the promise already waited on in the store, so recomputing while loading does not start another wait. Writing
+   where it is read. While target computes, a fiber waits for the result (value_of) and bumps tick, which recomputes it.
+   Unmounting does not stop the target's computation (as in Jotai), so the wait is not stranded. last is the promise already waited on in the store, so recomputing while loading does not start another wait. Writing
    it writes target *)
 let unwrap : type v a r. (v, a, r) atom -> (v option, a, r) atom =
  fun target ->
