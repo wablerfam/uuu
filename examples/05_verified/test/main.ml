@@ -73,7 +73,7 @@ module Shop_test = struct
   type nonrec reply = reply
   type nonrec view = view
 
-  let atom = Shop.shop_atom
+  let state () = Uuu.get_atom Shop.shop_atom
   let init = Spec.init
   let step = Spec.step
 

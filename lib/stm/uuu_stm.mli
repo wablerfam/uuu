@@ -102,7 +102,7 @@ end
       type reply = Approve of string | Decline of string
       type view = (string * bool) list (* each button's label, and whether it is disabled *)
 
-      let atom = Shop.shop_atom
+      let state () = Uuu.get_atom Shop.shop_atom
       let init = Spec.init
       let step = Spec.step
       let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined (Shop.Card_declined m)
@@ -140,8 +140,9 @@ module type Step_spec = sig
   type view
   (** What the test reads from the view. Compared with [=] *)
 
-  val atom : (state, cmd, unit) Uuu.atom
-  (** The atom under test, made with {!Uuu.step_atom} *)
+  val state : unit -> state
+  (** Reads the state of the atom under test, made with {!Uuu.step_atom}. It only reads, so a read
+      atom of it will do when the step atom itself is hidden *)
 
   val init : state
 

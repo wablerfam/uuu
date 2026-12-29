@@ -127,7 +127,7 @@ module type Step_spec = sig
   type reply
   type view
 
-  val atom : (state, cmd, unit) Uuu.atom
+  val state : unit -> state
   val init : state
   val step : state -> cmd -> state * job list
   val answer : job -> reply -> cmd
@@ -234,7 +234,7 @@ module Make_step (S : Step_spec) = struct
                   | None -> ()))
             (fun () ->
               {
-                state = Uuu.get_atom S.atom;
+                state = S.state ();
                 waiting = List.of_seq (Seq.map fst (Queue.to_seq sut.waiting));
                 view = S.view ();
               }) )
