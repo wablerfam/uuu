@@ -95,15 +95,18 @@ val step_atom :
     job). [set_atom] returns when every job has finished. So every state it holds is reachable from
     [init] by [step] ([reachable] in [Uuu.v]): an invariant proved for [init] and [step] holds for
     every state on the screen. The type of the atom only lets commands in, so there is no other way
-    to change it *)
+    to change it. If [perform] raises (other than [Eio.Cancel.Cancelled]), [set_atom] raises it and
+    the jobs left are not run: the state stays as the steps so far left it *)
 
 val option_atom : (unit -> 'a option) -> ('a, nothing, unit) atom
 (** [option_atom read] is a read atom of the value [read ()] returns, which waits while it is [None]
     (the nearest {!El.suspense} shows its [fallback]) and is recomputed when an atom read inside
-    changes. Pass a query of the specification, such as
-    [option_atom (fun () -> Spec.result (get_atom spec_atom) i)]: a suspense that reads it shows
-    what the query says, so a [no_fallback_again] proved for the query ([Uuu.v]) holds on the
-    screen. Make it once per argument ({!atom_family}) *)
+    changes. While it waits it subscribes to [read] itself, so it ends even when nothing else has
+    mounted the atoms [read] reads. Pass a query of the specification: with a spec that has
+    [result : state -> int -> answer option],
+    [option_atom (fun () -> Spec.result (get_atom spec_atom) i)] is shown by a suspense as the query
+    says, so a [no_fallback_again] proved for the query ([Uuu.v]) holds on the screen. Make it once
+    per argument ({!atom_family}) *)
 
 val on_mount_atom : ('value, 'arg, 'result) atom -> (unit -> unit) -> unit
 (** [on_mount_atom atom f] runs [f ()] in its own fiber only while [atom] is mounted (Jotai's
@@ -503,14 +506,15 @@ module El : sig
   (** [key k html] adds a marker that pairs it, on redraw, with the node of the same key in the
       previous render (it does not appear in the DOM). On list items, reordering or removing items
       does not recreate the other items. When the order changes, nodes are moved so that as few as
-      possible move. It can be put on elements and on {!memo}; on text or a {!splice}, it goes on
-      the region that wraps it *)
+      possible move. An element is kept only if the node of its key has the same tag and the same
+      parent. It can be put on elements and on {!memo}; on text or a {!splice}, it goes on the
+      region that wraps it *)
 
   val indexed : (int -> 'a -> html) -> 'a list -> html list
   (** [indexed render items] renders each item with [render i item] and gives row [i] the {!key}
       [string_of_int i]. Rows keyed by their position are what [kept] in [Uuu.v] is about: a proof
       that every row of the previous screen is still row [i] of the next one says that uuu keeps
-      their elements *)
+      their elements (as long as each row keeps its tag) *)
 
   val memo : ?equal:('a -> 'a -> bool) -> ('a -> html) -> 'a -> html
   (** [memo render arg] is a region that renders [render arg]. When the outside is redrawn, it does
@@ -621,8 +625,12 @@ val fire : ?event:Jv.t -> tree -> string -> unit
     returns runs in its own fiber, as {!spawn} does. There is no DOM, so the event is [event], by
     default an object with [type] and [preventDefault] and [stopPropagation] that do nothing;
     handlers that read more from it (the target, a form) need an [event] that has it. As in the
-    browser, a disabled [button], [input], [select] or [textarea] gets no event, so nothing happens.
-    Raises [Invalid_argument] if the element does not listen to [name] *)
+    browser, a disabled form control ([button], [input], [select], [textarea], [option], [optgroup],
+    [fieldset]), or one inside a disabled [fieldset], gets no event, so nothing happens. A handler
+    added with [~once:true] is removed after it is called. An exception from a handler is logged
+    with [console.error] and the other handlers still run; it is not raised by [fire]. The tree must
+    come from the last {!render_tree} call (in any store). Raises [Invalid_argument] if the element
+    does not listen to [name] *)
 
 (** {1 Talking to the outside world}
 

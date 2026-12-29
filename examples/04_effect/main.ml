@@ -19,15 +19,8 @@ type _ Effect.t += Find_account : int -> Account.t Effect.t
 let account_id_atom = Uuu.atom 1
 
 (* One account atom per ID. The same ID gives the same atom, so going back to an ID does not fetch again *)
-let account_atoms = Hashtbl.create 8
-
-let account_atom id =
-  match Hashtbl.find_opt account_atoms id with
-  | Some account_atom -> account_atom
-  | None ->
-      let account_atom = Uuu.read_atom (fun () -> Effect.perform (Find_account id)) in
-      Hashtbl.replace account_atoms id account_atom;
-      account_atom
+let account_atom, _ =
+  Uuu.atom_family (fun id -> Uuu.read_atom (fun () -> Effect.perform (Find_account id)))
 
 (* Write-only atoms that change the ID *)
 let previous_account_atom =

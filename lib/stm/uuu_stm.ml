@@ -133,7 +133,7 @@ module type Step_spec = sig
   val answer : job -> reply -> cmd
   val arb_cmd : state -> cmd QCheck.arbitrary
   val arb_reply : reply QCheck.arbitrary
-  val precond : state -> cmd -> bool
+  val precond : cmd -> state -> bool
   val handler : (job -> reply) -> (unit -> unit) -> unit
   val run : cmd -> unit
   val view : unit -> view
@@ -208,7 +208,7 @@ module Make_step (S : Step_spec) = struct
 
     let init_state = { spec = S.init; chains = [] }
     let next_state = next_state
-    let precond cmd model = match cmd with User cmd -> S.precond model.spec cmd | Reply _ -> true
+    let precond cmd model = match cmd with User cmd -> S.precond cmd model.spec | Reply _ -> true
 
     let init_sut () =
       let waiting = Queue.create () in

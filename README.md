@@ -134,7 +134,7 @@ Uuu.set_atom reset_atom ()
 - Fibers switch only when one waits. Reading with `get_atom` and then writing with `set_atom`, with no wait in between, is never interleaved with another event handler, so a step function can read a state and set the next one without two clicks both seeing the old state.
 - Calling `set_atom` inside a view or a read atom raises `Invalid_argument`. Atoms that read each other in a cycle fail with `Failure`.
 
-Apart from `loadable` and `atom_family`, there are no utils such as `atomWithRefresh`. Write them with plain OCaml:
+Apart from `loadable`, `atom_family` and the atoms for specifications (`step_atom`, `option_atom`), there are no utils such as `atomWithRefresh`. Write them with plain OCaml:
 
 ```ocaml
 (* atomWithRefresh: read a counter atom, and bump it to refetch *)
@@ -275,7 +275,7 @@ uuu keeps the logic of an app apart from the outside world: atoms hold plain val
 | `Uuu.v` | uuu |
 |---|---|
 | `reachable init step`, `invariant`: an invariant that `init` has and `step` keeps holds in every state | `Uuu.step_atom ~init ~step ~perform` changes its state only by `step` |
-| `kept grows old new`: every row of `old` is still the same row of `new` (`kept_refl`, `kept_app`, `kept_last`) | `El.indexed` keys row `i` with `i`, and `El.key` keeps the element of a key |
+| `kept grows old new`: every row of `old` is still the same row of `new` (`kept_refl`, `kept_app`, `kept_last`) | `El.indexed` keys row `i` with `i`, and `El.key` keeps the element of a key while its tag and parent stay the same |
 | `no_fallback_again inv next show`: a suspense showing a value never falls back | `Uuu.option_atom` waits while a query is `None`, and `El.suspense` shows its fallback while waiting |
 
 It also has the list lemmas Corelib lacks. A spec copies it next to itself with `%{lib:uuu:rocq/Uuu.v}` and requires it. That uuu draws by these rules is checked by uuu's tests, not proved.
@@ -375,7 +375,7 @@ Differences:
 
 ## Architecture
 
-All of this lives in `lib/`, about 1,600 lines. The public surface is `lib/uuu.mli`; the other modules are internal to the library.
+All of this lives in `lib/`, about 2,500 lines. The public surface is `lib/uuu.mli`; the other modules are internal to the library.
 
 ### Atoms and stores
 
@@ -418,7 +418,7 @@ All of this lives in `lib/`, about 1,600 lines. The public surface is `lib/uuu.m
 | `examples/` | examples and a small dev server (`serve.ml`, cohttp-eio) |
 | `perf/` | performance tests: atom propagation in node (`atom/`) and js-framework-benchmark operations in headless Chrome (`rows/`, `browser.mjs`) |
 | `lib/stm/` | `uuu.stm`, qcheck-stm tests of atoms (optional) |
-| `rocq/Uuu.v` | uuu's screen rules (`El.key`, `El.suspense`) in Rocq, installed for specifications to require |
+| `rocq/Uuu.v` | uuu's rules in Rocq (`step_atom` as `reachable`, `El.key` as `kept`, `El.suspense` as `no_fallback_again`), installed for specifications to require |
 | `test/atom/` | atom tests, run in node through `Uuu.with_store` |
 | `test/pages/` | pages that exercise the renderer (`regions`, `dom`) |
 | `test/browser.mjs` | headless Chrome checks over the examples and test pages (DevTools Protocol) |

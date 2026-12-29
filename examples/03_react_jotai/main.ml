@@ -32,19 +32,11 @@ let notes_atom =
       ignore (Uuu.get_atom refresh_atom);
       Effect.perform List_notes)
 
-let note_atoms = Hashtbl.create 8
-
-let note_atom id =
-  match Hashtbl.find_opt note_atoms id with
-  | Some note_atom -> note_atom
-  | None ->
-      let note_atom =
-        Uuu.read_atom (fun () ->
-            ignore (Uuu.get_atom refresh_atom);
-            Effect.perform (Find_note id))
-      in
-      Hashtbl.replace note_atoms id note_atom;
-      note_atom
+let note_atom, _ =
+  Uuu.atom_family (fun id ->
+      Uuu.read_atom (fun () ->
+          ignore (Uuu.get_atom refresh_atom);
+          Effect.perform (Find_note id)))
 
 (* The number of notes. It derives from an async atom, so its readers also wait while the list loads *)
 let count_atom = Uuu.read_atom (fun () -> List.length (Uuu.get_atom notes_atom))

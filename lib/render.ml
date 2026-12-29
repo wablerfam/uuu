@@ -83,9 +83,17 @@ type tree =
   | Tree_text of string
   | Tree_raw of string
 
-(* The elements of the last render_tree that listen to events, with their store and handlers (looked up with ==) *)
-let handlers : (tree * (store * (string * (Jv.t -> Jv.t -> unit -> unit)) list)) list Stdlib.ref =
-  Stdlib.ref []
+(* The handlers of an element of the last render_tree: its store, whether it is a form control the browser sends no events
+   to (disabled, or inside a disabled fieldset), and each handler with its event name and once *)
+type listening = {
+  drawn_in : store;
+  blocked : bool;
+  mutable handles : (string * bool * (Jv.t -> Jv.t -> unit -> unit)) list;
+}
+
+(* The elements of the last render_tree that listen to events (looked up with ==) *)
+let handlers : (tree * listening) list Stdlib.ref = Stdlib.ref []
+let form_controls = [ "button"; "input"; "select"; "textarea"; "option"; "optgroup"; "fieldset" ]
 
 let read_view store render =
   Eio.Fiber.with_binding reading () @@ fun () ->
@@ -104,86 +112,101 @@ let read_view store render =
               Effect.Deep.discontinue k
                 (Pending (fun () -> try ignore (value_of store read) with _ -> ()))))
 
-let rec trees store = function
+(* key is the key of the El.key around the node (given to its top elements); in_disabled is whether it is inside a disabled
+   fieldset. A suspense whose content waits or raises drops the handlers its content registered *)
+let rec trees ?key ~in_disabled store = function
   | Element { tag; at; children } ->
-      let on =
-        List.filter_map (function On { name; handle; _ } -> Some (name, handle) | _ -> None) at
+      let handles =
+        List.filter_map
+          (function On { name; once; handle; _ } -> Some (name, once, handle) | _ -> None)
+          at
       in
+      let at = pairs at in
+      let disabled_attr = List.mem_assoc "disabled" at in
+      let control = List.mem tag form_controls in
       let tree =
         Tree_element
           {
             tag;
-            key = None;
-            at = pairs at;
-            on = List.sort_uniq compare (List.map fst on);
-            children = List.concat_map (trees store) children;
+            key;
+            at;
+            on = List.sort_uniq String.compare (List.map (fun (name, _, _) -> name) handles);
+            children =
+              List.concat_map
+                (trees ~in_disabled:(in_disabled || (tag = "fieldset" && disabled_attr)) store)
+                children;
           }
       in
-      if on <> [] then handlers := (tree, (store, on)) :: !handlers;
+      if handles <> [] then
+        handlers :=
+          (tree, { drawn_in = store; blocked = control && (disabled_attr || in_disabled); handles })
+          :: !handlers;
       [ tree ]
   | Text text -> [ Tree_text text ]
   | Raw raw -> [ Tree_raw raw ]
-  | Splice nodes -> List.concat_map (trees store) nodes
-  | Keyed (key, node) ->
-      List.map
-        (function
-          | Tree_element element as tree ->
-              let keyed = Tree_element { element with key = Some key } in
-              handlers :=
-                List.map
-                  (fun ((other, entry) as pair) -> if other == tree then (keyed, entry) else pair)
-                  !handlers;
-              keyed
-          | tree -> tree)
-        (trees store node)
-  | Region { boundary = false; render; _ } -> trees store (read_view store render)
+  | Splice nodes -> List.concat_map (trees ?key ~in_disabled store) nodes
+  | Keyed (key, node) -> trees ~key ~in_disabled store node
+  | Region { boundary = false; render; _ } -> trees ?key ~in_disabled store (read_view store render)
   | Region { fallback; error; render; _ } -> (
-      match trees store (read_view store render) with
+      let registered = !handlers in
+      match trees ?key ~in_disabled store (read_view store render) with
       | trees -> trees
-      | exception Pending _ -> trees store fallback
+      | exception Pending _ ->
+          handlers := registered;
+          trees ?key ~in_disabled store fallback
       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-      | exception e -> trees store (error e))
+      | exception e ->
+          handlers := registered;
+          trees ?key ~in_disabled store (error e))
 
 let rec render_tree store view =
   handlers := [];
-  match trees store (read_view store view) with
+  match trees ~in_disabled:false store (read_view store view) with
   | trees -> trees
   | exception Pending wait ->
       wait ();
       render_tree store view
 
-(* Dispatch an event to an element of the last render_tree, as a real event does: call each handler's synchronous part with the event,
-   then run the returned actions in their own fibers in the store that drew it. The default event has a type and does-nothing
-   preventDefault and stopPropagation. As in the browser, a disabled form control gets no events *)
+(* Dispatch an event to an element of the last render_tree, as a real event does: call each handler's synchronous part with the event
+   (an exception is printed to the console and the other handlers still run), then run the returned actions in their own fibers in
+   the store that drew it. A once handler is removed after it is called. The default event has a type and does-nothing
+   preventDefault and stopPropagation. As in the browser, a disabled form control (or one in a disabled fieldset) gets no events *)
 let fire ?event tree name =
-  let not_listening () =
-    invalid_arg ("Uuu.fire: the element does not listen to " ^ name ^ " in the last Uuu.render_tree")
-  in
   match (tree, List.assq_opt tree !handlers) with
-  | _, None -> not_listening ()
-  | Tree_element { tag; at; _ }, Some _
-    when List.mem tag [ "button"; "input"; "select"; "textarea" ] && List.mem_assoc "disabled" at ->
-      ()
-  | _, Some (store, on) -> (
-      let event =
-        match event with
-        | Some event -> event
-        | None ->
-            let nothing = Jv.callback ~arity:1 (fun _ -> ()) in
-            Jv.obj
-              [|
-                ("type", Jv.of_string name);
-                ("preventDefault", nothing);
-                ("stopPropagation", nothing);
-              |]
-      in
-      match
-        List.filter_map
-          (fun (n, handle) -> if n = name then Some (handle Jv.null event) else None)
-          on
-      with
-      | [] -> not_listening ()
-      | actions -> List.iter (fun action -> ignore (spawn store action : unit -> unit)) actions)
+  | Tree_element { on; _ }, Some listening when List.mem name on ->
+      if not listening.blocked then (
+        let event =
+          match event with
+          | Some event -> event
+          | None ->
+              let nothing = Jv.callback ~arity:1 (fun _ -> ()) in
+              Jv.obj
+                [|
+                  ("type", Jv.of_string name);
+                  ("preventDefault", nothing);
+                  ("stopPropagation", nothing);
+                |]
+        in
+        let called = List.filter (fun (n, _, _) -> n = name) listening.handles in
+        listening.handles <-
+          List.filter
+            (fun ((_, once, _) as h) -> not (once && List.memq h called))
+            listening.handles;
+        List.iter
+          (fun (_, _, handle) ->
+            match handle Jv.null event with
+            | action -> ignore (spawn listening.drawn_in action : unit -> unit)
+            | exception e ->
+                Console.error
+                  [
+                    Jstr.v
+                      ("exception in the synchronous part of an event handler (call Uuu.get_atom \
+                        and Uuu.set_atom inside the returned action): " ^ message_of e);
+                  ])
+          called)
+  | _ ->
+      invalid_arg
+        ("Uuu.fire: the element does not listen to " ^ name ^ " in the last Uuu.render_tree")
 
 (* The region currently being put (the outer region of regions created inside), and whether its redraw is a non-transition update (inner regions are redrawn the same way). *)
 let current_region = Stdlib.ref None

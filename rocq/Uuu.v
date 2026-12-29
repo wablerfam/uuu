@@ -49,7 +49,7 @@ Section Keys.
 Context {R : Type}.
 
 (* A screen is its rows in order, row i drawn with El.key i. kept grows old new: every row of old is still row i of new,
-   so uuu keeps its element; grows says how a row may change and still be that element (its content is patched) *)
+   so uuu keeps its element (if its tag is the same); grows says how a row may change and still be that element (its content is patched) *)
 Definition kept (grows : R -> R -> Prop) (old new : list R) : Prop :=
   forall i r, nth old i = Some r -> exists r', nth new i = Some r' /\ grows r r'.
 

@@ -98,7 +98,8 @@ module Shop_test = struct
       (QCheck.Gen.oneof_list [ Approve "R-1"; Approve "R-2"; Decline "over the card limit"; Crash ])
 
   (* There is a remove button for each item in the cart *)
-  let precond (shop : state) = function Spec.Remove n -> n < List.length shop.cart | _ -> true
+  let precond cmd (shop : state) =
+    match cmd with Spec.Remove n -> n < List.length shop.cart | _ -> true
 
   (* The fake payment API: each charge waits until a reply answers it *)
   let handler reply f =

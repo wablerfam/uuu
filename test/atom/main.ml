@@ -639,6 +639,76 @@ let options () =
       Uuu.settle ();
       check "option_atom: the value once Some" (Uuu.get_atom loadable = `Has_data 3))
 
+let options_unmounted () =
+  let value_atom = Uuu.atom None in
+  let some_atom = Uuu.option_atom (fun () -> Uuu.get_atom value_atom) in
+  test (fun () ->
+      let read = Stdlib.ref None in
+      let (_ : unit -> unit) = Uuu.spawn (fun () -> read := Some (Uuu.get_atom some_atom)) in
+      Uuu.settle ();
+      Uuu.set_atom value_atom (`Value (Some 5));
+      Uuu.settle ();
+      check "option_atom: read where nothing mounts it, it still wakes up once Some" (!read = Some 5))
+
+let loadable_unmount () =
+  let computes = Stdlib.ref 0 in
+  let answer = Stdlib.ref None in
+  let slow_atom =
+    Uuu.read_atom (fun () ->
+        incr computes;
+        let promise, resolver = Eio.Promise.create () in
+        answer := Some resolver;
+        Eio.Promise.await promise)
+  in
+  test (fun () ->
+      let loadable = Uuu.loadable slow_atom in
+      let unsubscribe = Uuu.sub_atom loadable ignore in
+      ignore (Uuu.get_atom loadable);
+      unsubscribe ();
+      Uuu.settle ();
+      Option.iter (fun resolver -> Eio.Promise.resolve resolver 4) !answer;
+      Uuu.settle ();
+      check "loadable: unmounted while loading, the computation goes on and is not redone"
+        (Uuu.get_atom loadable = `Has_data 4 && !computes = 1))
+
+let fire_more () =
+  let open Uuu in
+  let log_atom = atom [] in
+  let add name = set_atom log_atom (`Update (fun log -> log @ [ name ])) in
+  test (fun () ->
+      let first, inside, once =
+        match
+          render_tree (fun () ->
+              El.div
+                [
+                  El.button
+                    ~at:
+                      [
+                        At.on Brr.Ev.click (fun _ -> failwith "broken");
+                        At.on Brr.Ev.click (fun _ () -> add "second");
+                      ]
+                    [];
+                  El.button ~at:[ At.on ~once:true Brr.Ev.click (fun _ () -> add "once") ] [];
+                  El.fieldset ~at:[ At.disabled ]
+                    [ El.button ~at:[ At.on Brr.Ev.click (fun _ () -> add "inside") ] [] ];
+                ])
+        with
+        | [ Tree_element { children = [ b1; b2; Tree_element { children = [ b3 ]; _ } ]; _ } ] ->
+            (b1, b3, b2)
+        | _ -> failwith "not the tree"
+      in
+      fire first "click";
+      fire inside "click";
+      fire once "click";
+      fire once "click";
+      Uuu.settle ();
+      check "fire: a handler that raises does not stop the others"
+        (List.mem "second" (get_atom log_atom));
+      check "fire: a button in a disabled fieldset gets no event"
+        (not (List.mem "inside" (get_atom log_atom)));
+      check "fire: a once handler runs once"
+        (List.length (List.filter (( = ) "once") (get_atom log_atom)) = 1))
+
 let indexed () =
   let open Uuu in
   test (fun () ->
@@ -732,6 +802,9 @@ let () =
       no_interleaving;
       steps;
       options;
+      options_unmounted;
+      loadable_unmount;
+      fire_more;
       indexed;
     ];
   if !failures > 0 then (

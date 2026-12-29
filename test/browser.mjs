@@ -258,7 +258,7 @@ await click("paying...");
 await sleep(50);
 check("05_verified: while paying, every button is disabled", (await text()).includes("paying...") && (await disabled()).every((d) => d), await disabled());
 check("05_verified: a paid cart becomes an order and the cart empties", await until(async () => (await text()).includes("order 1: coffee, cake ($8), receipt R-001") && (await text()).includes("pay $0")), await text());
-check("05_verified: pressing pay twice charged once", !(await text()).includes("order 2"), await text());
+check("05_verified: clicking the disabled paying button charges nothing more", !(await text()).includes("order 2"), await text());
 await click("add cake");
 await click("add cake");
 await click("add cake");

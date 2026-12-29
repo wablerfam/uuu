@@ -38,7 +38,14 @@ type ('value, 'arg) state = {
 }
 
 (* A Hashtbl keyed by atom id (the generic Hashtbl calls the polymorphic hash and compare on every lookup) *)
-module Ids = Hashtbl.Make (Int)
+module Ids = Hashtbl.Make (struct
+  type t = int
+
+  let equal = Int.equal
+
+  (* Ids are small non-negative ints; Int.hash goes through the generic hash, which is slow under js_of_ocaml *)
+  let hash id = id
+end)
 
 (* Active subscriptions *)
 let subscribers_of state =
@@ -55,12 +62,16 @@ type store = {
 }
 
 (* An atom holds only its definition; the store holds its state (as in Jotai). make creates the state in a store; write is the write called by set, and set returns its result (the return value of Jotai's write).
-   on_mount is an action that runs only while mounted (Uuu.on_mount_atom). id is used to look up the state in a store and to avoid subscribing to the same atom twice *)
+   on_mount is an action that runs only while mounted (Uuu.on_mount_atom). id is used to look up the state in a store and to avoid subscribing to the same atom twice.
+   cached_store and cached_state are the store looked up last and the atom's state in it (an app has one store, so a read rarely looks
+   up the table; a store never drops a state, so the cache stays right) *)
 type ('value, 'arg, 'result) atom = {
   id : int;
   make : store -> ('value, 'arg) state;
   write : store -> 'arg -> 'result;
   mutable on_mount : (unit -> unit) option;
+  mutable cached_store : Obj.t;
+  mutable cached_state : Obj.t;
 }
 
 (* Give each atom its own id *)
@@ -86,12 +97,19 @@ let current () =
 (* The state of an atom in a store, created if missing (the same atom always has the same state type, so storing it through Obj is safe) *)
 let state_of : type v a r. store -> (v, a, r) atom -> (v, a) state =
  fun store atom ->
-  match Ids.find_opt store.states atom.id with
-  | Some state -> Obj.obj state
-  | None ->
-      let state = atom.make store in
-      Ids.replace store.states atom.id (Obj.repr state);
-      state
+  if atom.cached_store == Obj.repr store then Obj.obj atom.cached_state
+  else
+    let state =
+      match Ids.find_opt store.states atom.id with
+      | Some state -> Obj.obj state
+      | None ->
+          let state = atom.make store in
+          Ids.replace store.states atom.id (Obj.repr state);
+          state
+    in
+    atom.cached_store <- Obj.repr store;
+    atom.cached_state <- Obj.repr state;
+    state
 
 (* Functions returning the subscribers of atoms whose value changed. Changes made while notifying are added here and notified later *)
 let changed : (unit -> subscriber list) list Stdlib.ref = Stdlib.ref []
@@ -311,6 +329,9 @@ let shallow_equal a b =
 (* What set takes for an atom with a value (Jotai's SetStateAction). A value, or a function from the current value to the next *)
 type 'a set_state_action = [ `Value of 'a | `Update of 'a -> 'a ]
 
+(* The start of a state that is never computed (atoms with a value, write atoms) *)
+let no_start () = ()
+
 (* A state that only holds a value (atoms with a value, write atoms) *)
 let value_state value =
   let rec state =
@@ -322,7 +343,7 @@ let value_state value =
       total = 0;
       live = 0;
       mounted = false;
-      start = (fun () -> ());
+      start = no_start;
       mount = (fun () -> ());
       unmount = (fun () -> ());
       stop_on_mount = (fun () -> ());
@@ -355,6 +376,8 @@ let atom value =
           let value = match action with `Value value -> value | `Update f -> f old in
           if not (same old value) then notify state (Eio.Promise.create_resolved (Ok value)));
       on_mount = None;
+      cached_store = Obj.repr ();
+      cached_state = Obj.repr ();
     }
   in
   atom
@@ -366,6 +389,8 @@ let write_atom write =
     make = (fun _ -> value_state ());
     write = (fun _ arg -> write arg);
     on_mount = None;
+    cached_store = Obj.repr ();
+    cached_state = Obj.repr ();
   }
 
 (* An atom a computation read. changed tells whether it changed since (a read atom is refreshed first); subscribe_dep subscribes to it *)
@@ -500,12 +525,31 @@ let read_write_atom read write =
           in
           Eio.Fiber.fork ~sw (fun () ->
               Eio.Fiber.with_binding current_store store @@ fun () ->
-              (* Remember each atom read, and subscribe if mounted. Reading one twice counts once (read ids are looked up in a Hashtbl) *)
-              let tracked = Ids.create 8 in
+              (* Remember each atom read, and subscribe if mounted. Reading one twice counts once. The read ids are kept
+                 in a list while there are few (most computations read a few atoms), and in a Hashtbl beyond that *)
+              let tracked = Stdlib.ref [] in
+              let tracked_count = Stdlib.ref 0 in
+              let tracked_table = Stdlib.ref None in
+              let seen id =
+                match !tracked_table with
+                | Some table -> Ids.mem table id
+                | None -> List.exists (Int.equal id) !tracked
+              in
+              let remember id =
+                match !tracked_table with
+                | Some table -> Ids.replace table id ()
+                | None ->
+                    tracked := id :: !tracked;
+                    incr tracked_count;
+                    if !tracked_count > 8 then (
+                      let table = Ids.create 32 in
+                      List.iter (fun id -> Ids.replace table id ()) !tracked;
+                      tracked_table := Some table)
+              in
               let track : type v a r. (v, a, r) atom -> unit =
                fun read ->
-                if (not !stopped) && not (Ids.mem tracked read.id) then (
-                  Ids.replace tracked read.id ();
+                if (not !stopped) && not (seen read.id) then (
+                  remember read.id;
                   let read_state = state_of store read in
                   let version = read_state.version in
                   let dep =
@@ -546,33 +590,45 @@ let read_write_atom read write =
                       (Error (Failure "the handler of Uuu.run did not call the atom computation"))
                 (* Waiting runs in handler clauses, so exceptions go back to the get site with discontinue *)
                 | effect Get read, k -> (
-                    if
-                      (* If the atom being read waits on this atom (through the atoms it reads), both would wait forever, so fail *)
-                      reaches store.waits read.id id
-                    then Effect.Deep.discontinue k (Failure "atoms read each other in a cycle")
-                    else
-                      let reads = Option.value ~default:[] (Ids.find_opt store.waits id) in
-                      Ids.replace store.waits id (read.id :: reads);
-                      match
-                        Fun.protect
-                          ~finally:(fun () ->
-                            let reads = Option.value ~default:[] (Ids.find_opt store.waits id) in
-                            (* A stopped computation and the new one may read the same atom, so remove only one *)
-                            let rec remove_one = function
-                              | [] -> []
-                              | other :: rest ->
-                                  if other = read.id then rest else other :: remove_one rest
-                            in
-                            match remove_one reads with
-                            | [] -> Ids.remove store.waits id
-                            | reads -> Ids.replace store.waits id reads)
-                          (fun () ->
-                            (state_of store read).start ();
-                            track read;
-                            value_of store read)
-                      with
-                      | value -> Effect.Deep.continue k value
-                      | exception e -> Effect.Deep.discontinue k e)
+                    let read_state = state_of store read in
+                    match Option.bind read_state.value Eio.Promise.peek with
+                    (* Already computed, and reading it computes nothing (a value, or a mounted read atom, which is kept
+                       up to date): no wait, so no cycle to look for *)
+                    | Some result when read_state.mounted || read_state.start == no_start -> (
+                        track read;
+                        match result with
+                        | Ok value -> Effect.Deep.continue k value
+                        | Error e -> Effect.Deep.discontinue k e)
+                    | _ -> (
+                        if
+                          (* If the atom being read waits on this atom (through the atoms it reads), both would wait forever, so fail *)
+                          reaches store.waits read.id id
+                        then Effect.Deep.discontinue k (Failure "atoms read each other in a cycle")
+                        else
+                          let reads = Option.value ~default:[] (Ids.find_opt store.waits id) in
+                          Ids.replace store.waits id (read.id :: reads);
+                          match
+                            Fun.protect
+                              ~finally:(fun () ->
+                                let reads =
+                                  Option.value ~default:[] (Ids.find_opt store.waits id)
+                                in
+                                (* A stopped computation and the new one may read the same atom, so remove only one *)
+                                let rec remove_one = function
+                                  | [] -> []
+                                  | other :: rest ->
+                                      if other = read.id then rest else other :: remove_one rest
+                                in
+                                match remove_one reads with
+                                | [] -> Ids.remove store.waits id
+                                | reads -> Ids.replace store.waits id reads)
+                              (fun () ->
+                                (state_of store read).start ();
+                                track read;
+                                value_of store read)
+                          with
+                          | value -> Effect.Deep.continue k value
+                          | exception e -> Effect.Deep.discontinue k e))
                 | effect Peek read, k -> (
                     let read_state = state_of store read in
                     read_state.start ();
@@ -595,7 +651,14 @@ let read_write_atom read write =
     in
     state
   in
-  { id; make; write = (fun _ arg -> write arg); on_mount = None }
+  {
+    id;
+    make;
+    write = (fun _ arg -> write arg);
+    on_mount = None;
+    cached_store = Obj.repr ();
+    cached_state = Obj.repr ();
+  }
 
 (* A read atom. The write argument is nothing, so set cannot be called *)
 let read_atom read = read_write_atom read (function (_ : nothing) -> . : nothing -> unit)
@@ -606,15 +669,28 @@ type 'a loadable = [ `Loading | `Has_data of 'a | `Has_error of exn ]
 (* The same atom always gets the same loadable (Jotai memoizes it too) *)
 let loadables = Ids.create 16
 
+(* A ref of its own in each store (an atom whose state is a fresh ref) *)
+let store_ref init =
+  {
+    id = new_id ();
+    make = (fun _ -> value_state (Stdlib.ref init));
+    write = (fun _ () -> ());
+    on_mount = None;
+    cached_store = Obj.repr ();
+    cached_state = Obj.repr ();
+  }
+
 (* A read atom that peeks at atom. While it is computing, it is `Loading, and a fiber waits for the result and bumps tick,
-   which recomputes it. last is the promise already waited on, so recomputing while loading does not start another wait *)
+   which recomputes it. The wait counts as waiting on the target (value_of), so unmounting does not stop the target's
+   computation and strand the wait. last is the promise already waited on in the store, so recomputing while loading does
+   not start another wait *)
 let loadable : type v a r. (v, a, r) atom -> (v loadable, nothing, unit) atom =
  fun target ->
   match Ids.find_opt loadables target.id with
   | Some loadable -> Obj.obj loadable
   | None ->
       let tick = atom 0 in
-      let last = Stdlib.ref None in
+      let last_ref = store_ref None in
       let loadable =
         read_atom (fun () ->
             ignore (get_atom tick);
@@ -623,14 +699,17 @@ let loadable : type v a r. (v, a, r) atom -> (v loadable, nothing, unit) atom =
             | Some (Ok value) -> `Has_data value
             | Some (Error e) -> `Has_error e
             | None ->
+                let store = current () in
+                let last = value_of store last_ref in
                 (match !last with
                 | Some waited when waited == promise -> ()
                 | _ ->
                     last := Some promise;
-                    let store = current () in
                     let (_ : unit -> unit) =
                       spawn store (fun () ->
-                          ignore (Eio.Promise.await promise);
+                          (try ignore (value_of store target) with
+                          | Eio.Cancel.Cancelled _ as e -> raise e
+                          | _ -> ());
                           tick.write store (`Update succ))
                     in
                     ());
@@ -664,12 +743,25 @@ let step_atom ~init ~step ~perform =
   in
   read_write_atom (fun () -> get_atom state_atom) send
 
-(* A read atom of the value read returns, waiting (the nearest suspense shows its fallback) while it is None *)
+(* A read atom of the value read returns, waiting (the nearest suspense shows its fallback) while it is None. While it
+   waits it subscribes to the query (query_atom), so a change wakes it even when nothing has mounted it (a read in an
+   event handler, Uuu.render_tree outside a suspense); while mounted, the change recomputes it first, which stops the wait *)
 let option_atom read =
+  let query_atom = read_atom read in
   read_atom (fun () ->
-      match read () with
-      | Some value -> value
-      | None -> Eio.Promise.await (fst (Eio.Promise.create ())))
+      let rec value () =
+        match get_atom query_atom with
+        | Some value -> value
+        | None ->
+            let changed, resolver = Eio.Promise.create () in
+            let unsubscribe =
+              sub_atom query_atom (fun () ->
+                  if not (Eio.Promise.is_resolved changed) then Eio.Promise.resolve resolver ())
+            in
+            Fun.protect ~finally:unsubscribe (fun () -> Eio.Promise.await changed);
+            value ()
+      in
+      value ())
 
 (* React's useTransition. pending_atom is true until f passed to start finishes and the regions redrawn by set inside f are drawn (also while f waits, as in React's async transitions).
    Setting it true is an update outside the transition, so it is drawn right away *)

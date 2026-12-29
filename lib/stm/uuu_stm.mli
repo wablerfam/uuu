@@ -7,6 +7,8 @@
     what [observe] reads from the atoms equals the model's next state. A failure is shrunk to a
     short sequence of commands.
 
+    A hand-written model of a hypothetical shop whose [checkout_atom] charges the cart:
+
     {[
     module Shop_test = struct
       type cmd = Add of item | Checkout | Reply of string
@@ -98,12 +100,12 @@ end
       type cmd = Shop.cmd
       type job = Shop.job
       type reply = Approve of string | Decline of string
-      type view = bool list (* which buttons are disabled *)
+      type view = (string * bool) list (* each button's label, and whether it is disabled *)
 
       let atom = Shop.shop_atom
       let init = Spec.init
       let step = Spec.step
-      let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined m
+      let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined (Shop.Card_declined m)
       let handler reply f =
         match f () with
         | () -> ()
@@ -118,7 +120,9 @@ end
     end
 
     module Test = Uuu_stm.Make_step (Shop_test)
-    ]} *)
+    ]}
+
+    This is [examples/05_verified/test/main.ml], shortened *)
 
 module type Step_spec = sig
   type state
@@ -153,12 +157,13 @@ module type Step_spec = sig
 
   val arb_reply : reply QCheck.arbitrary
 
-  val precond : state -> cmd -> bool
+  val precond : cmd -> state -> bool
   (** Whether the user can give the command in this state (for example, there is a button for it) *)
 
   val handler : (job -> reply) -> (unit -> unit) -> unit
   (** The fake API: a handler, as in {!Uuu.run}, that answers each effect a job performs with
-      [reply job], which waits until a command answers it *)
+      [reply job], which waits until a command answers it. Call [reply] exactly once for each job:
+      the test pairs each reply with the oldest job still waiting *)
 
   val run : cmd -> unit
   (** Gives the command as the user would, for example by pressing its button with {!Uuu.fire} on
