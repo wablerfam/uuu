@@ -55,15 +55,13 @@ val read_write_atom : (unit -> 'a) -> ('arg -> 'result) -> ('a, 'arg, 'result) a
 (** [read_write_atom read write] is a read-write atom (Jotai's read-write atom). Reading works as in
     {!read_atom}, writing as in {!write_atom} *)
 
-type 'a loadable = [ `Loading | `Has_data of 'a | `Has_error of exn ]
-(** The state of an atom read with {!loadable} (Jotai's [Loadable]: [{ state: 'loading' }],
-    [{ state: 'hasData', data }], [{ state: 'hasError', error }]) *)
-
-val loadable : ('value, 'arg, 'result) atom -> ('value loadable, nothing, unit) atom
-(** [loadable atom] is a read atom that reads [atom] without waiting (Jotai's [loadable]). While
-    [atom] is computing it is [`Loading], and it becomes [`Has_data value] or [`Has_error e] when
-    the computation ends. Reading it never waits, so no {!El.suspense} shows its [fallback] for it.
-    The same [atom] always gives the same loadable atom *)
+val unwrap : ('value, 'arg, 'result) atom -> ('value option, 'arg, 'result) atom
+(** [unwrap atom] is an atom that reads [atom] without waiting (Jotai's [unwrap] without a fallback;
+    [undefined] is [None]). While [atom] is computing it is [None], and it becomes [Some value] when
+    the computation ends. If the computation raises, reading it raises the same exception (as in
+    Jotai, errors are still thrown, so an {!El.suspense} shows its [error]). Reading it never waits,
+    so no {!El.suspense} shows its [fallback] for it. Writing it writes [atom]. The same [atom]
+    always gives the same unwrapped atom *)
 
 val atom_family :
   ('param -> ('value, 'arg, 'result) atom) ->

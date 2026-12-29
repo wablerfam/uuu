@@ -450,7 +450,7 @@ let testing () =
       sleep 40;
       check "spawn: the returned function stops the action" (Uuu.get_atom count_atom = 0))
 
-let loadables () =
+let unwraps () =
   let answer = Stdlib.ref None in
   let count_atom = Uuu.atom 1 in
   let slow_atom =
@@ -463,32 +463,43 @@ let loadables () =
   in
   let answer value = Option.iter (fun resolver -> Eio.Promise.resolve resolver value) !answer in
   test (fun () ->
-      let loadable = Uuu.loadable slow_atom in
-      check "loadable: the same atom gives the same loadable" (Uuu.loadable slow_atom == loadable);
+      let unwrapped = Uuu.unwrap slow_atom in
+      check "unwrap: the same atom gives the same unwrapped atom" (Uuu.unwrap slow_atom == unwrapped);
       let notified = Stdlib.ref 0 in
-      let (_ : unit -> unit) = Uuu.sub_atom loadable (fun () -> incr notified) in
-      check "loadable: `Loading while computing, without waiting" (Uuu.get_atom loadable = `Loading);
+      let (_ : unit -> unit) = Uuu.sub_atom unwrapped (fun () -> incr notified) in
+      check "unwrap: None while computing, without waiting" (Uuu.get_atom unwrapped = None);
       answer 10;
       Uuu.settle ();
-      check "loadable: `Has_data once computed, and notifies"
-        (Uuu.get_atom loadable = `Has_data 10 && !notified > 0);
+      check "unwrap: Some once computed, and notifies"
+        (Uuu.get_atom unwrapped = Some 10 && !notified > 0);
       Uuu.set_atom count_atom (`Value 2);
       Uuu.settle ();
-      check "loadable: `Loading again when the atom recomputes" (Uuu.get_atom loadable = `Loading);
+      check "unwrap: None again when the atom recomputes" (Uuu.get_atom unwrapped = None);
       answer 10;
       Uuu.settle ();
-      check "loadable: then the new value" (Uuu.get_atom loadable = `Has_data 20);
+      check "unwrap: then the new value" (Uuu.get_atom unwrapped = Some 20);
       Uuu.set_atom count_atom (`Value (-1));
       Uuu.settle ();
-      check "loadable: `Has_error when the computation raises"
-        (match Uuu.get_atom loadable with `Has_error (Failure _) -> true | _ -> false));
+      check "unwrap: reading raises when the computation raises"
+        (match Uuu.get_atom unwrapped with exception Failure _ -> true | _ -> false));
   test (fun () ->
       Uuu.set_atom count_atom (`Value 3);
-      let loadable = Uuu.loadable slow_atom in
-      check "loadable: unmounted, `Loading" (Uuu.get_atom loadable = `Loading);
+      let unwrapped = Uuu.unwrap slow_atom in
+      check "unwrap: unmounted, None" (Uuu.get_atom unwrapped = None);
       answer 1;
       Uuu.settle ();
-      check "loadable: unmounted, the value once computed" (Uuu.get_atom loadable = `Has_data 3))
+      check "unwrap: unmounted, the value once computed" (Uuu.get_atom unwrapped = Some 3));
+  let total_atom = Uuu.atom 0 in
+  let add_atom =
+    Uuu.read_write_atom
+      (fun () -> Uuu.get_atom total_atom)
+      (fun n ->
+        Uuu.set_atom total_atom (`Update (( + ) n));
+        Uuu.get_atom total_atom)
+  in
+  test (fun () ->
+      check "unwrap: writing writes the atom and returns its result"
+        (Uuu.set_atom (Uuu.unwrap add_atom) 5 = 5 && Uuu.get_atom total_atom = 5))
 
 let trees () =
   let answer = Stdlib.ref None in
@@ -655,12 +666,12 @@ let options () =
   let value_atom = Uuu.atom None in
   let some_atom = Uuu.option_atom (fun () -> Uuu.get_atom value_atom) in
   test (fun () ->
-      let loadable = Uuu.loadable some_atom in
-      let (_ : unit -> unit) = Uuu.sub_atom loadable ignore in
-      check "option_atom: waits while None" (Uuu.get_atom loadable = `Loading);
+      let unwrapped = Uuu.unwrap some_atom in
+      let (_ : unit -> unit) = Uuu.sub_atom unwrapped ignore in
+      check "option_atom: waits while None" (Uuu.get_atom unwrapped = None);
       Uuu.set_atom value_atom (`Value (Some 3));
       Uuu.settle ();
-      check "option_atom: the value once Some" (Uuu.get_atom loadable = `Has_data 3))
+      check "option_atom: the value once Some" (Uuu.get_atom unwrapped = Some 3))
 
 let options_unmounted () =
   let value_atom = Uuu.atom None in
@@ -673,7 +684,7 @@ let options_unmounted () =
       Uuu.settle ();
       check "option_atom: read where nothing mounts it, it still wakes up once Some" (!read = Some 5))
 
-let loadable_unmount () =
+let unwrap_unmount () =
   let computes = Stdlib.ref 0 in
   let answer = Stdlib.ref None in
   let slow_atom =
@@ -684,15 +695,15 @@ let loadable_unmount () =
         Eio.Promise.await promise)
   in
   test (fun () ->
-      let loadable = Uuu.loadable slow_atom in
-      let unsubscribe = Uuu.sub_atom loadable ignore in
-      ignore (Uuu.get_atom loadable);
+      let unwrapped = Uuu.unwrap slow_atom in
+      let unsubscribe = Uuu.sub_atom unwrapped ignore in
+      ignore (Uuu.get_atom unwrapped);
       unsubscribe ();
       Uuu.settle ();
       Option.iter (fun resolver -> Eio.Promise.resolve resolver 4) !answer;
       Uuu.settle ();
-      check "loadable: unmounted while loading, the computation goes on and is not redone"
-        (Uuu.get_atom loadable = `Has_data 4 && !computes = 1))
+      check "unwrap: unmounted while loading, the computation goes on and is not redone"
+        (Uuu.get_atom unwrapped = Some 4 && !computes = 1))
 
 let fire_more () =
   let open Uuu in
@@ -818,7 +829,7 @@ let () =
       transitive_wait;
       reuse;
       testing;
-      loadables;
+      unwraps;
       trees;
       events;
       families;
@@ -827,7 +838,7 @@ let () =
       first_steps;
       options;
       options_unmounted;
-      loadable_unmount;
+      unwrap_unmount;
       fire_more;
       indexed;
     ];

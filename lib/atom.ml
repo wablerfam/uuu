@@ -176,7 +176,7 @@ type _ Effect.t += Get : ('value, 'arg, 'result) atom -> 'value Effect.t
 
 let get_atom atom = Effect.perform (Get atom)
 
-(* Read an atom without waiting: its promise (used by loadable). Like Get, it becomes a dependency *)
+(* Read an atom without waiting: its promise (used by unwrap). Like Get, it becomes a dependency *)
 type _ Effect.t +=
   | Peek : ('value, 'arg, 'result) atom -> ('value, exn) result Eio.Promise.t Effect.t
 
@@ -663,11 +663,8 @@ let read_write_atom read write =
 (* A read atom. The write argument is nothing, so set cannot be called *)
 let read_atom read = read_write_atom read (function (_ : nothing) -> . : nothing -> unit)
 
-(* Jotai's loadable. The state of an atom, read without waiting *)
-type 'a loadable = [ `Loading | `Has_data of 'a | `Has_error of exn ]
-
-(* The same atom always gets the same loadable (Jotai memoizes it too) *)
-let loadables = Ids.create 16
+(* The same atom always gets the same unwrapped atom (Jotai memoizes it too) *)
+let unwraps = Ids.create 16
 
 (* A ref of its own in each store (an atom whose state is a fresh ref) *)
 let store_ref init =
@@ -680,24 +677,26 @@ let store_ref init =
     cached_state = Obj.repr ();
   }
 
-(* A read atom that peeks at atom. While it is computing, it is `Loading, and a fiber waits for the result and bumps tick,
-   which recomputes it. The wait counts as waiting on the target (value_of), so unmounting does not stop the target's
-   computation and strand the wait. last is the promise already waited on in the store, so recomputing while loading does
-   not start another wait *)
-let loadable : type v a r. (v, a, r) atom -> (v loadable, nothing, unit) atom =
+(* Jotai's unwrap. An atom that peeks at target: None while it is computing, then Some value, and its failure is raised
+   where it is read. While target computes, a fiber waits for the result and bumps tick, which recomputes it. The wait
+   counts as waiting on the target (value_of), so unmounting does not stop the target's computation and strand the wait.
+   last is the promise already waited on in the store, so recomputing while loading does not start another wait. Writing
+   it writes target *)
+let unwrap : type v a r. (v, a, r) atom -> (v option, a, r) atom =
  fun target ->
-  match Ids.find_opt loadables target.id with
-  | Some loadable -> Obj.obj loadable
+  match Ids.find_opt unwraps target.id with
+  | Some unwrapped -> Obj.obj unwrapped
   | None ->
       let tick = atom 0 in
       let last_ref = store_ref None in
-      let loadable =
-        read_atom (fun () ->
+      let unwrapped =
+        read_write_atom
+          (fun () ->
             ignore (get_atom tick);
             let promise = Effect.perform (Peek target) in
             match Eio.Promise.peek promise with
-            | Some (Ok value) -> `Has_data value
-            | Some (Error e) -> `Has_error e
+            | Some (Ok value) -> Some value
+            | Some (Error e) -> raise e
             | None ->
                 let store = current () in
                 let last = value_of store last_ref in
@@ -713,10 +712,11 @@ let loadable : type v a r. (v, a, r) atom -> (v loadable, nothing, unit) atom =
                           tick.write store (`Update succ))
                     in
                     ());
-                `Loading)
+                None)
+          (fun arg -> set_atom target arg)
       in
-      Ids.replace loadables target.id (Obj.repr loadable);
-      loadable
+      Ids.replace unwraps target.id (Obj.repr unwrapped);
+      unwrapped
 
 (* Jotai's atomFamily. One atom per param, kept until removed. Params are compared structurally (Hashtbl) *)
 let atom_family make =

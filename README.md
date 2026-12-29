@@ -127,14 +127,14 @@ Uuu.set_atom reset_atom ()
 - Inside `with_store`, `sub_atom atom f` is Jotai's `store.sub`.
 - Inside `with_store`, `spawn f` runs `f` in its own fiber the way a click runs an event handler, and `settle ()` waits until no fiber can run (every computation and action has finished or waits on something, such as an `Eio.Promise`), so tests can drive atoms step by step without timing.
 - Inside `with_store`, `render_tree view` renders the view without the DOM and returns what a first draw shows, like React's test renderer: a suspense whose content waits shows its `fallback`, and one whose content raises shows its `error`. Elements carry their `El.key` and the names of the events they listen to, and `fire tree "click"` dispatches an event to one, running its handler as a click would. Tests can check what the screen shows for a state, and drive the app through its buttons.
-- `loadable atom` is Jotai's `loadable`: a read atom that never waits, `` `Loading `` while `atom` is computing, then `` `Has_data v `` or `` `Has_error e ``. Tests can read whether an atom is still waiting.
+- `unwrap atom` is Jotai's `unwrap` (without a fallback): an atom that never waits, `None` while `atom` is computing, then `Some v`. A failure is still raised where it is read, and writing it writes `atom`. Tests can read whether an atom is still waiting. (Jotai v3 removed `loadable`; catch the exception to get one.)
 - `step_atom ~init:(state, jobs) ~step ~perform` runs a step function `state -> cmd -> state * job list`, the shape a Rocq specification extracts to. Reading it gives the state, and the first read in a store starts `jobs`, the jobs to do first (like Elm's `init`); setting a command steps it, then does each job with `perform` (which returns the command saying how the job ended) and steps that too. The state changes only by `step`. See [Proofs](#proofs-and-model-based-tests-uuustm).
 - `option_atom read` waits while `read ()` is `None` and is its value once it is `Some`, so a suspense shows what a query of the specification says.
 - `let family, remove = atom_family make` is Jotai's `atomFamily`: `family param` makes `make param` once and returns the same atom after that, and `remove param` forgets it. Params are compared structurally, not with `Object.is`.
 - Fibers switch only when one waits. Reading with `get_atom` and then writing with `set_atom`, with no wait in between, is never interleaved with another event handler, so a step function can read a state and set the next one without two clicks both seeing the old state.
 - Calling `set_atom` inside a view or a read atom raises `Invalid_argument`. Atoms that read each other in a cycle fail with `Failure`.
 
-Apart from `loadable`, `atom_family` and the atoms for specifications (`step_atom`, `option_atom`), there are no utils such as `atomWithRefresh`. Write them with plain OCaml:
+Apart from `unwrap`, `atom_family` and the atoms for specifications (`step_atom`, `option_atom`), there are no utils such as `atomWithRefresh`. Write them with plain OCaml:
 
 ```ocaml
 (* atomWithRefresh: read a counter atom, and bump it to refetch *)
@@ -335,8 +335,8 @@ For atoms not made with `step_atom`, `Uuu_stm.Make` takes a hand-written model (
 | `store.get` / `set` / `sub` | `get_atom` / `set_atom` / `sub_atom` inside `Uuu.with_store` |
 | `Object.is` equality | the same: strings and floats by content, others `==` |
 | `Provider` | none; pass `~store` to `Uuu.run` |
-| `loadable` (`jotai/utils`) | `Uuu.loadable` |
-| `atomFamily` (`jotai/utils`) | `let family, remove = Uuu.atom_family make` |
+| `unwrap` (`jotai/utils`) | `Uuu.unwrap` (no fallback) |
+| `atomFamily` (`jotai-family`) | `let family, remove = Uuu.atom_family make` |
 | other `jotai/utils` | not provided; see the guide for plain-OCaml versions |
 
 Differences:
