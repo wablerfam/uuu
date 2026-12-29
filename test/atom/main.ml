@@ -450,6 +450,86 @@ let testing () =
       sleep 40;
       check "spawn: the returned function stops the action" (Uuu.get_atom count_atom = 0))
 
+let loadables () =
+  let answer = Stdlib.ref None in
+  let count_atom = Uuu.atom 1 in
+  let slow_atom =
+    Uuu.read_atom (fun () ->
+        let count = Uuu.get_atom count_atom in
+        let promise, resolver = Eio.Promise.create () in
+        answer := Some resolver;
+        if count < 0 then failwith "negative";
+        Eio.Promise.await promise * count)
+  in
+  let answer value = Option.iter (fun resolver -> Eio.Promise.resolve resolver value) !answer in
+  test (fun () ->
+      let loadable = Uuu.loadable slow_atom in
+      check "loadable: the same atom gives the same loadable" (Uuu.loadable slow_atom == loadable);
+      let notified = Stdlib.ref 0 in
+      let (_ : unit -> unit) = Uuu.sub_atom loadable (fun () -> incr notified) in
+      check "loadable: `Loading while computing, without waiting" (Uuu.get_atom loadable = `Loading);
+      answer 10;
+      Uuu.settle ();
+      check "loadable: `Has_data once computed, and notifies"
+        (Uuu.get_atom loadable = `Has_data 10 && !notified > 0);
+      Uuu.set_atom count_atom (`Value 2);
+      Uuu.settle ();
+      check "loadable: `Loading again when the atom recomputes" (Uuu.get_atom loadable = `Loading);
+      answer 10;
+      Uuu.settle ();
+      check "loadable: then the new value" (Uuu.get_atom loadable = `Has_data 20);
+      Uuu.set_atom count_atom (`Value (-1));
+      Uuu.settle ();
+      check "loadable: `Has_error when the computation raises"
+        (match Uuu.get_atom loadable with `Has_error (Failure _) -> true | _ -> false));
+  test (fun () ->
+      Uuu.set_atom count_atom (`Value 3);
+      let loadable = Uuu.loadable slow_atom in
+      check "loadable: unmounted, `Loading" (Uuu.get_atom loadable = `Loading);
+      answer 1;
+      Uuu.settle ();
+      check "loadable: unmounted, the value once computed" (Uuu.get_atom loadable = `Has_data 3))
+
+let trees () =
+  let answer = Stdlib.ref None in
+  let slow_atom =
+    Uuu.read_atom (fun () ->
+        let promise, resolver = Eio.Promise.create () in
+        answer := Some resolver;
+        Eio.Promise.await promise)
+  in
+  let failing_atom = Uuu.read_atom (fun () -> failwith "broken") in
+  let name_atom = Uuu.atom "a" in
+  let view () =
+    let open Uuu in
+    El.div
+      ~at:[ At.class' "x"; At.class' "y"; At.id "root" ]
+      [
+        El.txt (get_atom name_atom);
+        El.key "k"
+          (El.suspense ~fallback:(El.txt "loading")
+             ~error:(fun _ -> El.txt "error")
+             (fun () -> El.splice [ El.txtf "%d" (get_atom slow_atom) ]));
+        El.suspense ~fallback:(El.txt "loading")
+          ~error:(function Failure message -> El.txt message | _ -> El.txt "?")
+          (fun () -> El.memo (fun () -> El.txt (get_atom failing_atom)) ());
+      ]
+  in
+  let open Uuu in
+  test (fun () ->
+      let root children =
+        [ Tree_element { tag = "div"; at = [ ("class", "x y"); ("id", "root") ]; children } ]
+      in
+      check
+        "render_tree: a suspense whose content waits shows the fallback, one that raises shows \
+         error"
+        (render_tree view = root [ Tree_text "a"; Tree_text "loading"; Tree_text "broken" ]);
+      Option.iter (fun resolver -> Eio.Promise.resolve resolver 7) !answer;
+      Uuu.settle ();
+      set_atom name_atom (`Value "b");
+      check "render_tree: once computed, the content, with the current values"
+        (render_tree view = root [ Tree_text "b"; Tree_text "7"; Tree_text "broken" ]))
+
 let () =
   Eio_brr.start @@ fun () ->
   List.iter
@@ -473,6 +553,8 @@ let () =
       transitive_wait;
       reuse;
       testing;
+      loadables;
+      trees;
     ];
   if !failures > 0 then (
     Printf.printf "%d failed\n" !failures;

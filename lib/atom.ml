@@ -158,6 +158,10 @@ type _ Effect.t += Get : ('value, 'arg, 'result) atom -> 'value Effect.t
 
 let get_atom atom = Effect.perform (Get atom)
 
+(* Read an atom without waiting: its promise (used by loadable). Like Get, it becomes a dependency *)
+type _ Effect.t +=
+  | Peek : ('value, 'arg, 'result) atom -> ('value, exn) result Eio.Promise.t Effect.t
+
 (* The text of an exception for the console. Failure and Invalid_argument messages are printed unescaped, and unhandled effects by name
    (Printexc printers apply to the whole app, so they are not overridden) *)
 let message_of = function
@@ -569,6 +573,14 @@ let read_write_atom read write =
                       with
                       | value -> Effect.Deep.continue k value
                       | exception e -> Effect.Deep.discontinue k e)
+                | effect Peek read, k -> (
+                    let read_state = state_of store read in
+                    read_state.start ();
+                    track read;
+                    match read_state.value with
+                    | Some promise -> Effect.Deep.continue k promise
+                    | None ->
+                        Effect.Deep.discontinue k (Failure "read an atom that has no value yet"))
                 | exception (Eio.Cancel.Cancelled _ as e) -> raise e
                 (* On failure, put the atom in the failed state (suspense shows its error) *)
                 | exception e -> finish (Error e)
@@ -587,6 +599,45 @@ let read_write_atom read write =
 
 (* A read atom. The write argument is nothing, so set cannot be called *)
 let read_atom read = read_write_atom read (function (_ : nothing) -> . : nothing -> unit)
+
+(* Jotai's loadable. The state of an atom, read without waiting *)
+type 'a loadable = [ `Loading | `Has_data of 'a | `Has_error of exn ]
+
+(* The same atom always gets the same loadable (Jotai memoizes it too) *)
+let loadables = Ids.create 16
+
+(* A read atom that peeks at atom. While it is computing, it is `Loading, and a fiber waits for the result and bumps tick,
+   which recomputes it. last is the promise already waited on, so recomputing while loading does not start another wait *)
+let loadable : type v a r. (v, a, r) atom -> (v loadable, nothing, unit) atom =
+ fun target ->
+  match Ids.find_opt loadables target.id with
+  | Some loadable -> Obj.obj loadable
+  | None ->
+      let tick = atom 0 in
+      let last = Stdlib.ref None in
+      let loadable =
+        read_atom (fun () ->
+            ignore (get_atom tick);
+            let promise = Effect.perform (Peek target) in
+            match Eio.Promise.peek promise with
+            | Some (Ok value) -> `Has_data value
+            | Some (Error e) -> `Has_error e
+            | None ->
+                (match !last with
+                | Some waited when waited == promise -> ()
+                | _ ->
+                    last := Some promise;
+                    let store = current () in
+                    let (_ : unit -> unit) =
+                      spawn store (fun () ->
+                          ignore (Eio.Promise.await promise);
+                          tick.write store (`Update succ))
+                    in
+                    ());
+                `Loading)
+      in
+      Ids.replace loadables target.id (Obj.repr loadable);
+      loadable
 
 (* React's useTransition. pending_atom is true until f passed to start finishes and the regions redrawn by set inside f are drawn (also while f waits, as in React's async transitions).
    Setting it true is an update outside the transition, so it is drawn right away *)

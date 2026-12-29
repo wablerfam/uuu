@@ -126,9 +126,11 @@ Uuu.set_atom reset_atom ()
 - Atoms are only definitions; their state lives in a `store`. Use `create_store`, `default_store`, `run ~store`, and `with_store store f` for tests without a screen.
 - Inside `with_store`, `sub_atom atom f` is Jotai's `store.sub`.
 - Inside `with_store`, `spawn f` runs `f` in its own fiber the way a click runs an event handler, and `settle ()` waits until no fiber can run (every computation and action has finished or waits on something, such as an `Eio.Promise`), so tests can drive atoms step by step without timing.
+- Inside `with_store`, `render_tree view` renders the view without the DOM and returns what a first draw shows, like React's test renderer: a suspense whose content waits shows its `fallback`, and one whose content raises shows its `error`. Tests can check what the screen shows for a state.
+- `loadable atom` is Jotai's `loadable`: a read atom that never waits, `` `Loading `` while `atom` is computing, then `` `Has_data v `` or `` `Has_error e ``. Tests can read whether an atom is still waiting.
 - Calling `set_atom` inside a view or a read atom raises `Invalid_argument`. Atoms that read each other in a cycle fail with `Failure`.
 
-There are no utils such as `atomFamily` or `atomWithRefresh`. Write them with plain OCaml:
+Apart from `loadable`, there are no utils such as `atomFamily` or `atomWithRefresh`. Write them with plain OCaml:
 
 ```ocaml
 (* atomFamily: remember one atom per id *)
@@ -318,7 +320,8 @@ module Test = Uuu_stm.Make (Shop_test)
 | `store.get` / `set` / `sub` | `get_atom` / `set_atom` / `sub_atom` inside `Uuu.with_store` |
 | `Object.is` equality | the same: strings and floats by content, others `==` |
 | `Provider` | none; pass `~store` to `Uuu.run` |
-| `jotai/utils` | not provided; see the guide for plain-OCaml versions |
+| `loadable` (`jotai/utils`) | `Uuu.loadable` |
+| other `jotai/utils` | not provided; see the guide for plain-OCaml versions |
 
 Differences:
 - `set_atom` always waits for `write` to finish, like `await set(...)`.
@@ -341,6 +344,7 @@ Differences:
 | `useTransition` (`[isPending, startTransition]`) | `let pending_atom, start = Uuu.transition ()` |
 | `lazy` | `El.lazy'` |
 | `<ViewTransition>` | `El.view_transition` |
+| `react-test-renderer` (`create(element).toJSON()`) | `Uuu.render_tree view` inside `Uuu.with_store` |
 | `addTransitionType` | `Uuu.add_transition_type` |
 
 Differences:

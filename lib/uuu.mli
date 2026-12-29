@@ -55,6 +55,16 @@ val read_write_atom : (unit -> 'a) -> ('arg -> 'result) -> ('a, 'arg, 'result) a
 (** [read_write_atom read write] is a read-write atom (Jotai's read-write atom). Reading works as in
     {!read_atom}, writing as in {!write_atom} *)
 
+type 'a loadable = [ `Loading | `Has_data of 'a | `Has_error of exn ]
+(** The state of an atom read with {!loadable} (Jotai's [Loadable]: [{ state: 'loading' }],
+    [{ state: 'hasData', data }], [{ state: 'hasError', error }]) *)
+
+val loadable : ('value, 'arg, 'result) atom -> ('value loadable, nothing, unit) atom
+(** [loadable atom] is a read atom that reads [atom] without waiting (Jotai's [loadable]). While
+    [atom] is computing it is [`Loading], and it becomes [`Has_data value] or [`Has_error e] when
+    the computation ends. Reading it never waits, so no {!El.suspense} shows its [fallback] for it.
+    The same [atom] always gives the same loadable atom *)
+
 val on_mount_atom : ('value, 'arg, 'result) atom -> (unit -> unit) -> unit
 (** [on_mount_atom atom f] runs [f ()] in its own fiber only while [atom] is mounted (Jotai's
     onMount). It is stopped on unmount ([Eio.Cancel.Cancelled] is raised), so write cleanup with
@@ -523,6 +533,26 @@ module El : sig
       {!key}). A failure to fetch raises in the atom's computation, and [error] tells expected
       exceptions from unexpected ones *)
 end
+
+(** {1 Testing the view} *)
+
+(** What {!render_tree} returns: elements with their attributes (several [class] and [style] joined
+    into one, as in the DOM; event handlers and refs are left out) and text. Keys, splices and
+    regions leave no trace, as in the DOM *)
+type tree =
+  | Tree_element of { tag : string; at : (string * string) list; children : tree list }
+  | Tree_text of string
+  | Tree_raw of string  (** HTML put with {!El.unsafe_raw}, as is *)
+
+val render_tree : (unit -> El.html) -> tree list
+(** [render_tree view] renders [view ()] in the current store without the DOM and returns what a
+    first draw would show (like React's test renderer, [create(element).toJSON()]). Atoms are read
+    as on the screen: an {!El.suspense} whose content waits on an atom still computing shows its
+    [fallback], and one whose content raises shows its [error]. Waiting outside any suspense waits
+    until the value is there; raising outside any suspense raises. Each call renders afresh, so what
+    only a redraw keeps (the previous content in a {!start_transition}, the error state of a
+    suspense) is not reproduced. Use it inside {!with_store} (or uuu.stm) to check what the view
+    shows for a state *)
 
 (** {1 Talking to the outside world}
 

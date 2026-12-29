@@ -53,6 +53,67 @@ and region = {
 (* Raised to stop the previous draw when redrawing. *)
 exception Redrawn
 
+(* The attributes put on an element, as (name, value). Several class and style attributes are joined into one *)
+let pairs at =
+  let attrs =
+    List.filter_map
+      (function Attr (name, value) when name <> "" -> Some (name, value) | _ -> None)
+      at
+  in
+  let joined name separator =
+    match List.filter_map (fun (n, value) -> if n = name then Some value else None) attrs with
+    | [] -> []
+    | values -> [ (name, String.concat separator values) ]
+  in
+  joined "class" " " @ joined "style" ";"
+  @ List.filter (fun (name, _) -> name <> "class" && name <> "style") attrs
+
+(* What a first draw shows, as a tree without the DOM (Uuu.render_tree, for tests). A suspense whose content waits shows its fallback,
+   and one whose content raises shows error. Waiting outside any suspense waits for the value; raising outside any suspense raises *)
+type tree =
+  | Tree_element of { tag : string; at : (string * string) list; children : tree list }
+  | Tree_text of string
+  | Tree_raw of string
+
+let read_view store render =
+  Eio.Fiber.with_binding reading () @@ fun () ->
+  match render () with
+  | node -> node
+  | effect Get read, k -> (
+      let state = state_of store read in
+      state.start ();
+      match state.value with
+      | None -> Effect.Deep.discontinue k (Failure "read an atom that has no value yet")
+      | Some promise -> (
+          match Eio.Promise.peek promise with
+          | Some (Ok value) -> Effect.Deep.continue k value
+          | Some (Error e) -> Effect.Deep.discontinue k e
+          | None ->
+              Effect.Deep.discontinue k
+                (Pending (fun () -> try ignore (value_of store read) with _ -> ()))))
+
+let rec trees store = function
+  | Element { tag; at; children } ->
+      [ Tree_element { tag; at = pairs at; children = List.concat_map (trees store) children } ]
+  | Text text -> [ Tree_text text ]
+  | Raw raw -> [ Tree_raw raw ]
+  | Splice nodes -> List.concat_map (trees store) nodes
+  | Keyed (_, node) -> trees store node
+  | Region { boundary = false; render; _ } -> trees store (read_view store render)
+  | Region { fallback; error; render; _ } -> (
+      match trees store (read_view store render) with
+      | trees -> trees
+      | exception Pending _ -> trees store fallback
+      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+      | exception e -> trees store (error e))
+
+let rec render_tree store view =
+  match trees store (read_view store view) with
+  | trees -> trees
+  | exception Pending wait ->
+      wait ();
+      render_tree store view
+
 (* The region currently being put (the outer region of regions created inside), and whether its redraw is a non-transition update (inner regions are redrawn the same way). *)
 let current_region = Stdlib.ref None
 let current_urgent = Stdlib.ref false
@@ -525,20 +586,6 @@ let actions = Eio.Stream.create max_int
    Events are listened to with a real listener per element (they propagate as in the DOM). *)
 let set_attrs el_ns el old_at at =
   let el_jv = Brr.El.to_jv el in
-  let pairs at =
-    let attrs =
-      List.filter_map
-        (function Attr (name, value) when name <> "" -> Some (name, value) | _ -> None)
-        at
-    in
-    let joined name separator =
-      match List.filter_map (fun (n, value) -> if n = name then Some value else None) attrs with
-      | [] -> []
-      | values -> [ (name, String.concat separator values) ]
-    in
-    joined "class" " " @ joined "style" ";"
-    @ List.filter (fun (name, _) -> name <> "class" && name <> "style") attrs
-  in
   let attr_ns name =
     if el_ns = html_ns then None
     else if String.starts_with ~prefix:"xlink:" name then Some "http://www.w3.org/1999/xlink"
