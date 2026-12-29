@@ -6,8 +6,8 @@
      its content; when an atom it read changes, it reads again
    - the ~error of El.suspense: once it shows an error it stays so until recreated, so an expected failure is better
      returned as a value than raised
-   - Uuu.step_atom: its state starts at init and changes only by step (a command from the user, or the command perform
-     made of a job's result), so every state it holds is reachable
+   - Uuu.step_atom ~init:(init, jobs): its state starts at init and changes only by step (a command from the user, or
+     the command perform made of a job's result, of the first jobs too), so every state it holds is reachable
    Only Corelib is used, so the list lemmas are proved here and apps can use them *)
 
 Local Open Scope list_scope.
@@ -97,7 +97,7 @@ Section Steps.
 (* The state, the commands, and the jobs step asks for *)
 Context {S C J : Type}.
 
-(* The states a Uuu.step_atom ~init ~step can hold. A job's result comes back as a command too, and could be any command,
+(* The states a Uuu.step_atom ~init:(init, jobs) ~step can hold (the first jobs end in commands too). A job's result comes back as a command too, and could be any command,
    so these are the states some sequence of commands leads to *)
 Inductive reachable (init : S) (step : S -> C -> S * list J) : S -> Prop :=
   | reachable_init : reachable init step init

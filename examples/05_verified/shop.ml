@@ -22,4 +22,5 @@ let perform (Spec.Charge items) : cmd =
   | exception e -> Declined (Unexpected (Printexc.to_string e))
 
 (* The whole shop is the state of the specification. Setting a command steps it (and pays, for Checkout) *)
-let shop_atom : (state, cmd, unit) Uuu.atom = Uuu.step_atom ~init:Spec.init ~step:Spec.step ~perform
+let shop_atom : (state, cmd, unit) Uuu.atom =
+  Uuu.step_atom ~init:(Spec.init, []) ~step:Spec.step ~perform

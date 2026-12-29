@@ -619,7 +619,7 @@ let steps () =
     asked := !asked @ [ name ];
     `Got (name, n)
   in
-  let count_atom = Uuu.step_atom ~init:0 ~step ~perform in
+  let count_atom = Uuu.step_atom ~init:(0, []) ~step ~perform in
   test (fun () ->
       Uuu.set_atom count_atom (`Add 1);
       check "step_atom: reads the state stepped by the command" (Uuu.get_atom count_atom = 1);
@@ -627,6 +627,29 @@ let steps () =
       check "step_atom: runs the jobs in order, and a reply's jobs before the next job"
         (!asked = [ "a"; "a'"; "b" ]);
       check "step_atom: steps each reply" (Uuu.get_atom count_atom = 111))
+
+let first_steps () =
+  (* The first jobs: each asks for its name's length *)
+  let asked = Stdlib.ref [] in
+  let perform name =
+    asked := !asked @ [ name ];
+    String.length name
+  in
+  let sum_atom =
+    Uuu.step_atom ~init:(0, [ "a"; "bb" ]) ~step:(fun sum n -> (sum + n, [])) ~perform
+  in
+  Uuu.with_store (Uuu.create_store ()) (fun () ->
+      check "step_atom: the first jobs do not start before the atom is read" (!asked = []);
+      ignore (Uuu.get_atom sum_atom);
+      Uuu.settle ();
+      check "step_atom: the first read starts the first jobs" (!asked = [ "a"; "bb" ]);
+      check "step_atom: the first jobs are stepped" (Uuu.get_atom sum_atom = 3);
+      Uuu.settle ();
+      check "step_atom: the first jobs run once in a store" (!asked = [ "a"; "bb" ]));
+  test (fun () ->
+      ignore (Uuu.get_atom sum_atom);
+      Uuu.settle ();
+      check "step_atom: another store runs its own first jobs" (Uuu.get_atom sum_atom = 3))
 
 let options () =
   let value_atom = Uuu.atom None in
@@ -801,6 +824,7 @@ let () =
       families;
       no_interleaving;
       steps;
+      first_steps;
       options;
       options_unmounted;
       loadable_unmount;

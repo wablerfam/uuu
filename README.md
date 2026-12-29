@@ -128,7 +128,7 @@ Uuu.set_atom reset_atom ()
 - Inside `with_store`, `spawn f` runs `f` in its own fiber the way a click runs an event handler, and `settle ()` waits until no fiber can run (every computation and action has finished or waits on something, such as an `Eio.Promise`), so tests can drive atoms step by step without timing.
 - Inside `with_store`, `render_tree view` renders the view without the DOM and returns what a first draw shows, like React's test renderer: a suspense whose content waits shows its `fallback`, and one whose content raises shows its `error`. Elements carry their `El.key` and the names of the events they listen to, and `fire tree "click"` dispatches an event to one, running its handler as a click would. Tests can check what the screen shows for a state, and drive the app through its buttons.
 - `loadable atom` is Jotai's `loadable`: a read atom that never waits, `` `Loading `` while `atom` is computing, then `` `Has_data v `` or `` `Has_error e ``. Tests can read whether an atom is still waiting.
-- `step_atom ~init ~step ~perform` runs a step function `state -> cmd -> state * job list`, the shape a Rocq specification extracts to. Reading it gives the state; setting a command steps it, then does each job with `perform` (which returns the command saying how the job ended) and steps that too. The state changes only by `step`. See [Proofs](#proofs-and-model-based-tests-uuustm).
+- `step_atom ~init:(state, jobs) ~step ~perform` runs a step function `state -> cmd -> state * job list`, the shape a Rocq specification extracts to. Reading it gives the state, and the first read in a store starts `jobs`, the jobs to do first (like Elm's `init`); setting a command steps it, then does each job with `perform` (which returns the command saying how the job ended) and steps that too. The state changes only by `step`. See [Proofs](#proofs-and-model-based-tests-uuustm).
 - `option_atom read` waits while `read ()` is `None` and is its value once it is `Some`, so a suspense shows what a query of the specification says.
 - `let family, remove = atom_family make` is Jotai's `atomFamily`: `family param` makes `make param` once and returns the same atom after that, and `remove param` forgets it. Params are compared structurally, not with `Object.is`.
 - Fibers switch only when one waits. Reading with `get_atom` and then writing with `set_atom`, with no wait in between, is never interleaved with another event handler, so a step function can read a state and set the next one without two clicks both seeing the old state.
@@ -267,14 +267,14 @@ El.view_transition ~default:"tab-content" (El.div [ content ])
 uuu keeps the logic of an app apart from the outside world: atoms hold plain values, read and write atoms are plain functions, and fetching and timers are effects answered by a handler. So the logic can be a pure function proved in Rocq, and the rest can be checked against it. `examples/05_verified`, a shopping cart with a checkout, is built this way, in three layers:
 
 1. **Rocq proves the specification.** `Spec.v` has the state of the shop and `step : state -> cmd -> state * job list`, which returns the next state and the jobs to do (here `Charge items`). It proves that only an accepted checkout charges, exactly the cart shown, once; that the cart cannot change while it is being paid; that an empty cart is never charged; that paying never starts with an empty cart in any state the app can reach; that a payment that succeeds records the cart that was paid; that a declined payment keeps the cart; and that each order stays the same row of the list. `make build` checks the proofs and extracts `spec.ml`.
-2. **The app runs the proved code.** `shop.ml` is one line of state, `Uuu.step_atom ~init:Spec.init ~step:Spec.step ~perform`, and `perform`, which does a job: it performs `Charge` and turns how the payment ended into `Paid` or `Declined`. The view sets commands on the atom and asks the specification whether a button can be pressed.
+2. **The app runs the proved code.** `shop.ml` is one line of state, `Uuu.step_atom ~init:(Spec.init, []) ~step:Spec.step ~perform`, and `perform`, which does a job: it performs `Charge` and turns how the payment ended into `Paid` or `Declined`. The view sets commands on the atom and asks the specification whether a button can be pressed.
 3. **qcheck-stm checks the rest.** `Uuu_stm.Make_step` presses the buttons of the real view (`render_tree`, `fire`) with a fake payment API that replies answer one at a time. Its model is `Spec.step` itself, so there is no hand-written model: after every command, the atom must be what `Spec.step` says, the payments waiting for a reply must be exactly the jobs `Spec.step` returned, and every button must be disabled exactly when the specification says. A failure shrinks to a short sequence of commands, such as `Add Coffee; Add Bagel; Checkout` showing a cart charged with its items in another order.
 
 `rocq/Uuu.v`, installed with uuu, states what the proofs rely on from uuu, so a specification can be proved in its terms:
 
 | `Uuu.v` | uuu |
 |---|---|
-| `reachable init step`, `invariant`: an invariant that `init` has and `step` keeps holds in every state | `Uuu.step_atom ~init ~step ~perform` changes its state only by `step` |
+| `reachable init step`, `invariant`: an invariant that `init` has and `step` keeps holds in every state | `Uuu.step_atom ~init:(init, jobs) ~step ~perform` changes its state only by `step` |
 | `kept grows old new`: every row of `old` is still the same row of `new` (`kept_refl`, `kept_app`, `kept_last`) | `El.indexed` keys row `i` with `i`, and `El.key` keeps the element of a key while its tag and parent stay the same |
 | `no_fallback_again inv next show`: a suspense showing a value never falls back | `Uuu.option_atom` waits while a query is `None`, and `El.suspense` shows its fallback while waiting |
 
@@ -290,8 +290,8 @@ module Shop_test = struct
   type reply = Approve of string | Decline of string | Crash
   type view = (string * bool) list (* each button's label, and whether it is disabled *)
 
-  let atom = Shop.shop_atom
-  let init = Spec.init
+  let state () = Uuu.get_atom Shop.shop_atom
+  let init = (Spec.init, [])
   let step = Spec.step
 
   (* What Shop.perform should turn a reply into *)

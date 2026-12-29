@@ -81,22 +81,26 @@ val atom_family :
     These match the definitions in [rocq/Uuu.v], installed with uuu (see {!El.indexed} too) *)
 
 val step_atom :
-  init:'state ->
+  init:'state * 'job list ->
   step:('state -> 'cmd -> 'state * 'job list) ->
   perform:('job -> 'cmd) ->
   ('state, 'cmd, unit) atom
-(** [step_atom ~init ~step ~perform] is an atom whose state starts at [init] and changes only by
-    [step], the shape a specification extracted from Rocq has ([step] returns the next state and the
-    jobs to do, such as fetching). Reading it gives the state. [set_atom atom cmd] steps the state
-    with [cmd] without waiting in between (so two clicks never both see the old state), then runs
-    each job in order: [perform job] does it (with effects answered by the handler) and returns the
-    command saying how it ended (turn expected failures into commands, and re-raise
-    [Eio.Cancel.Cancelled]), and that command is stepped the same way (its jobs run before the next
-    job). [set_atom] returns when every job has finished. So every state it holds is reachable from
-    [init] by [step] ([reachable] in [Uuu.v]): an invariant proved for [init] and [step] holds for
-    every state on the screen. The type of the atom only lets commands in, so there is no other way
-    to change it. If [perform] raises (other than [Eio.Cancel.Cancelled]), [set_atom] raises it and
-    the jobs left are not run: the state stays as the steps so far left it *)
+(** [step_atom ~init:(state, jobs) ~step ~perform] is an atom whose state starts at [state] and
+    changes only by [step], the shape a specification extracted from Rocq has ([step] returns the
+    next state and the jobs to do, such as fetching; [init] is the first state and the jobs to do
+    first, like Elm's [init]). Reading it gives the state. The first time it is read in a store, it
+    starts [jobs] in a fiber of their own, as an event handler's action (like a read atom that
+    starts fetching when first read; unmounting does not stop them), run as below.
+    [set_atom atom cmd] steps the state with [cmd] without waiting in between (so two clicks never
+    both see the old state), then runs each job in order: [perform job] does it (with effects
+    answered by the handler) and returns the command saying how it ended (turn expected failures
+    into commands, and re-raise [Eio.Cancel.Cancelled]), and that command is stepped the same way
+    (its jobs run before the next job). [set_atom] returns when every job has finished. So every
+    state it holds is reachable from [state] by [step] ([reachable] in [Uuu.v]): an invariant proved
+    for [init] and [step] holds for every state on the screen. The type of the atom only lets
+    commands in, so there is no other way to change it. If [perform] raises (other than
+    [Eio.Cancel.Cancelled]), [set_atom] raises it and the jobs left are not run: the state stays as
+    the steps so far left it *)
 
 val option_atom : (unit -> 'a option) -> ('a, nothing, unit) atom
 (** [option_atom read] is a read atom of the value [read ()] returns, which waits while it is [None]

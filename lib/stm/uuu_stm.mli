@@ -103,7 +103,7 @@ end
       type view = (string * bool) list (* each button's label, and whether it is disabled *)
 
       let state () = Uuu.get_atom Shop.shop_atom
-      let init = Spec.init
+      let init = (Spec.init, [])
       let step = Spec.step
       let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined (Shop.Card_declined m)
       let handler reply f =
@@ -144,7 +144,9 @@ module type Step_spec = sig
   (** Reads the state of the atom under test, made with {!Uuu.step_atom}. It only reads, so a read
       atom of it will do when the step atom itself is hidden *)
 
-  val init : state
+  val init : state * job list
+  (** The first state and the jobs to do first, as passed to {!Uuu.step_atom}. The test reads the
+      atom once before the first command, which starts the jobs *)
 
   val step : state -> cmd -> state * job list
   (** The specification's [step] (the one the atom runs) *)

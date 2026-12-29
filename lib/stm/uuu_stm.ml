@@ -128,7 +128,7 @@ module type Step_spec = sig
   type view
 
   val state : unit -> state
-  val init : state
+  val init : state * job list
   val step : state -> cmd -> state * job list
   val answer : job -> reply -> cmd
   val arb_cmd : state -> cmd QCheck.arbitrary
@@ -206,7 +206,7 @@ module Make_step (S : Step_spec) = struct
           oneof
             [ map (fun cmd -> User cmd) user.gen; map (fun reply -> Reply reply) S.arb_reply.gen ])
 
-    let init_state = { spec = S.init; chains = [] }
+    let init_state = { spec = fst S.init; chains = continue [] [ snd S.init ] }
     let next_state = next_state
     let precond cmd model = match cmd with User cmd -> S.precond cmd model.spec | Reply _ -> true
 
@@ -217,7 +217,12 @@ module Make_step (S : Step_spec) = struct
         Queue.push (job, resolver) waiting;
         Eio.Promise.await reply
       in
-      { waiting; session = Session.open_ ~sw:(Option.get !switch) (S.handler reply) }
+      let session = Session.open_ ~sw:(Option.get !switch) (S.handler reply) in
+      (* Read the atom once, which starts the init jobs, so they wait for a reply before the first command *)
+      Session.inside session (fun () ->
+          ignore (S.state ());
+          Uuu.settle ());
+      { waiting; session }
 
     let cleanup sut = Session.close sut.session
 

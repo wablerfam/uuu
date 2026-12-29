@@ -74,7 +74,7 @@ module Shop_test = struct
   type nonrec view = view
 
   let state () = Uuu.get_atom Shop.shop_atom
-  let init = Spec.init
+  let init = (Spec.init, [])
   let step = Spec.step
 
   (* How Shop.perform should turn the payment API's answer into a command *)

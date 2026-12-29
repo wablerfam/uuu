@@ -734,14 +734,27 @@ let atom_family make =
 (* An atom stepped by a step function (one extracted from a Rocq specification). Writing a command steps the state with no wait
    in between (so two clicks never both see the old state), then runs each job it returned in order with perform, and steps
    the command perform made of it the same way (its jobs run before the next job). The state changes only through step *)
-let step_atom ~init ~step ~perform =
+let step_atom ~init:(init, init_jobs) ~step ~perform =
   let state_atom = atom init in
   let rec send cmd =
     let state, jobs = step (get_atom state_atom) cmd in
     set_atom state_atom (`Value state);
-    List.iter (fun job -> send (perform job)) jobs
-  in
-  read_write_atom (fun () -> get_atom state_atom) send
+    run jobs
+  and run jobs = List.iter (fun job -> send (perform job)) jobs in
+  (* The init jobs start the first time the atom is read in a store, as a read atom starts fetching, in a fiber of their
+     own like an event handler's action (so unmounting does not stop them) *)
+  let started = store_ref false in
+  read_write_atom
+    (fun () ->
+      let started = get_atom started in
+      let store = current () in
+      if (not !started) && store.context <> None then (
+        started := true;
+        match init_jobs with
+        | [] -> ()
+        | jobs -> ignore (spawn store (fun () -> run jobs) : unit -> unit));
+      get_atom state_atom)
+    send
 
 (* A read atom of the value read returns, waiting (the nearest suspense shows its fallback) while it is None. While it
    waits it subscribes to the query (query_atom), so a change wakes it even when nothing has mounted it (a read in an
