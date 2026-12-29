@@ -112,16 +112,20 @@ module Shop_test = struct
         | Crash -> Effect.Deep.discontinue k (Failure "crashed"))
 
   (* Press the button, as the user does (a disabled button does nothing) *)
-  let run (cmd : cmd) =
+  (* Draw the screen once, and press the button of each command on it *)
+  let run (cmds : cmd list) =
     let buttons = buttons () in
     let starts prefix = List.filter (fun b -> String.starts_with ~prefix (text b)) buttons in
-    let button =
-      match cmd with
-      | Add item -> List.hd (starts ("add " ^ Shop_view.name item))
-      | Remove n -> List.nth (starts "remove ") n
-      | _ -> List.nth buttons (List.length buttons - 1)
-    in
-    Uuu.fire button "click"
+    List.iter
+      (fun cmd ->
+        let button =
+          match cmd with
+          | Spec.Add item -> List.hd (starts ("add " ^ Shop_view.name item))
+          | Remove n -> List.nth (starts "remove ") n
+          | _ -> List.nth buttons (List.length buttons - 1)
+        in
+        Uuu.fire button "click")
+      cmds
 
   let view () = List.map (fun button -> (text button, disabled button)) (buttons ())
 

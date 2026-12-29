@@ -92,7 +92,9 @@ end
     [step] itself, with the jobs being done. Each user command and each reply to a job is stepped
     with [step]; the jobs it returns are done one after another, as {!Uuu.step_atom} does them.
     After every command, the test checks the state of the atom, the jobs waiting for a reply (so a
-    job done twice, or not at all, or with other contents, fails), and what the view shows.
+    job done twice, or not at all, or with other contents, fails), and what the view shows. The user
+    sometimes gives the same command twice on the same screen (a double click), which checks that
+    the second press is refused by [step] when the first one should have made it useless.
 
     {[
     module Shop_test = struct
@@ -113,7 +115,7 @@ end
             match reply (Spec.Charge items) with
             | Approve receipt -> Effect.Deep.continue k receipt
             | Decline m -> Effect.Deep.discontinue k (Shop.Payment_declined m))
-      let run cmd = (* press the button for cmd: Uuu.render_tree, then Uuu.fire *)
+      let run cmds = (* Uuu.render_tree once, then Uuu.fire the button of each cmd *)
       let view () = (* read the buttons of Uuu.render_tree View.view *)
       let expected_view state = (* what the specification says they should be *)
       (* arb_cmd, arb_reply, precond, show_state, show_cmd, show_job, show_view *)
@@ -161,16 +163,21 @@ module type Step_spec = sig
   val arb_reply : reply QCheck.arbitrary
 
   val precond : cmd -> state -> bool
-  (** Whether the user can give the command in this state (for example, there is a button for it) *)
+  (** Whether the user can give the command in this state (for example, there is a button for it).
+      For a double click it is checked against the state before it, the screen it is pressed on *)
 
   val handler : (job -> reply) -> (unit -> unit) -> unit
   (** The fake API: a handler, as in {!Uuu.run}, that answers each effect a job performs with
       [reply job], which waits until a command answers it. Call [reply] exactly once for each job:
       the test pairs each reply with the oldest job still waiting *)
 
-  val run : cmd -> unit
-  (** Gives the command as the user would, for example by pressing its button with {!Uuu.fire} on
-      {!Uuu.render_tree} *)
+  val run : cmd list -> unit
+  (** Gives the commands as the user would, one after another on the same screen: render it once
+      with {!Uuu.render_tree}, then press the button of each command on that tree with {!Uuu.fire}.
+      The test gives one command, or the same one twice (a double click before the screen is drawn
+      again: the button is pressed again as it was drawn, even if the first press disabled it), so a
+      second press that the specification should refuse, such as paying twice, is tested. For the
+      model to hold, a button disabled on the screen must be one whose command [step] refuses *)
 
   val view : unit -> view
   (** Reads the view, for example with {!Uuu.render_tree} *)

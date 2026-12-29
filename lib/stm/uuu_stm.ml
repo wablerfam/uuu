@@ -135,7 +135,7 @@ module type Step_spec = sig
   val arb_reply : reply QCheck.arbitrary
   val precond : cmd -> state -> bool
   val handler : (job -> reply) -> (unit -> unit) -> unit
-  val run : cmd -> unit
+  val run : cmd list -> unit
   val view : unit -> view
   val expected_view : state -> view
   val show_state : state -> string
@@ -145,7 +145,9 @@ module type Step_spec = sig
 end
 
 module Make_step (S : Step_spec) = struct
-  type cmd = User of S.cmd | Reply of S.reply
+  (* The user's commands given on one screen (one, or the same twice, a double click before it is drawn again), or a
+     reply *)
+  type cmd = User of S.cmd list | Reply of S.reply
 
   (* What the test reads: the state, the jobs waiting for a reply (oldest first), and the view *)
   type observed = { state : S.state; waiting : S.job list; view : S.view }
@@ -171,9 +173,12 @@ module Make_step (S : Step_spec) = struct
 
   let next_state cmd model =
     match cmd with
-    | User cmd ->
-        let spec, jobs = S.step model.spec cmd in
-        { spec; chains = continue model.chains [ jobs ] }
+    | User cmds ->
+        List.fold_left
+          (fun model cmd ->
+            let spec, jobs = S.step model.spec cmd in
+            { spec; chains = continue model.chains [ jobs ] })
+          model cmds
     | Reply reply -> (
         match model.chains with
         | [] -> model
@@ -195,7 +200,7 @@ module Make_step (S : Step_spec) = struct
     type sut = { waiting : (S.job * S.reply Eio.Promise.u) Queue.t; session : Session.t }
 
     let show_cmd = function
-      | User cmd -> "User (" ^ S.show_cmd cmd ^ ")"
+      | User cmds -> "User [" ^ String.concat "; " (List.map S.show_cmd cmds) ^ "]"
       | Reply reply ->
           "Reply (" ^ (match S.arb_reply.print with Some print -> print reply | None -> "_") ^ ")"
 
@@ -204,11 +209,23 @@ module Make_step (S : Step_spec) = struct
       QCheck.make ~print:show_cmd
         QCheck.Gen.(
           oneof
-            [ map (fun cmd -> User cmd) user.gen; map (fun reply -> Reply reply) S.arb_reply.gen ])
+            [
+              map (fun cmd -> User [ cmd ]) user.gen;
+              map (fun reply -> Reply reply) S.arb_reply.gen;
+              (* The same button twice on the same screen, a double click before it is drawn again. Not two different
+                 buttons: whether the second is disabled is decided by the screen drawn before the first, which step
+                 does not know *)
+              map (fun cmd -> User [ cmd; cmd ]) user.gen;
+            ])
 
     let init_state = { spec = fst S.init; chains = continue [] [ snd S.init ] }
     let next_state = next_state
-    let precond cmd model = match cmd with User cmd -> S.precond cmd model.spec | Reply _ -> true
+
+    (* The button must be on the screen before the commands *)
+    let precond cmd model =
+      match cmd with
+      | User cmds -> List.for_all (fun cmd -> S.precond cmd model.spec) cmds
+      | Reply _ -> true
 
     let init_sut () =
       let waiting = Queue.create () in
@@ -232,7 +249,7 @@ module Make_step (S : Step_spec) = struct
           Session.step sut.session
             (fun () ->
               match cmd with
-              | User cmd -> S.run cmd
+              | User cmds -> S.run cmds
               | Reply reply -> (
                   match Queue.take_opt sut.waiting with
                   | Some (_, resolver) -> Eio.Promise.resolve resolver reply

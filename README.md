@@ -268,7 +268,7 @@ uuu keeps the logic of an app apart from the outside world: atoms hold plain val
 
 1. **Rocq proves the specification.** `Spec.v` has the state of the shop and `step : state -> cmd -> state * job list`, which returns the next state and the jobs to do (here `Charge items`). It proves that only an accepted checkout charges, exactly the cart shown, once; that the cart cannot change while it is being paid; that an empty cart is never charged; that paying never starts with an empty cart in any state the app can reach; that a payment that succeeds records the cart that was paid; that a declined payment keeps the cart; and that each order stays the same row of the list. `make build` checks the proofs and extracts `spec.ml`.
 2. **The app runs the proved code.** `shop.ml` is one line of state, `Uuu.step_atom ~init:(Spec.init, []) ~step:Spec.step ~perform`, and `perform`, which does a job: it performs `Charge` and turns how the payment ended into `Paid` or `Declined`. The view sets commands on the atom and asks the specification whether a button can be pressed.
-3. **qcheck-stm checks the rest.** `Uuu_stm.Make_step` presses the buttons of the real view (`render_tree`, `fire`) with a fake payment API that replies answer one at a time. Its model is `Spec.step` itself, so there is no hand-written model: after every command, the atom must be what `Spec.step` says, the payments waiting for a reply must be exactly the jobs `Spec.step` returned, and every button must be disabled exactly when the specification says. A failure shrinks to a short sequence of commands, such as `Add Coffee; Add Bagel; Checkout` showing a cart charged with its items in another order.
+3. **qcheck-stm checks the rest.** `Uuu_stm.Make_step` presses the buttons of the real view (`render_tree`, `fire`) with a fake payment API that replies answer one at a time, sometimes the same button twice on the same screen, as a double click before it is drawn again. Its model is `Spec.step` itself, so there is no hand-written model: after every command, the atom must be what `Spec.step` says, the payments waiting for a reply must be exactly the jobs `Spec.step` returned, and every button must be disabled exactly when the specification says. A failure shrinks to a short sequence of commands, such as `Add Coffee; Add Bagel; Checkout` showing a cart charged with its items in another order.
 
 `rocq/Uuu.v`, installed with uuu, states what the proofs rely on from uuu, so a specification can be proved in its terms:
 
@@ -303,7 +303,7 @@ module Shop_test = struct
     | () -> ()
     | effect Shop.Charge items, k -> (match reply (Spec.Charge items) with Approve r -> Effect.Deep.continue k r | ...)
 
-  let run cmd = (* find the button for cmd in Uuu.render_tree Shop_view.view, and Uuu.fire it *)
+  let run cmds = (* draw Uuu.render_tree Shop_view.view once, and Uuu.fire the button of each cmd *)
   let view () = (* the buttons of Uuu.render_tree Shop_view.view *)
   let expected_view shop = (* add and remove are disabled while paying, pay when not Spec.can_checkout *)
   (* arb_cmd, arb_reply, precond, show_state, show_cmd, show_job, show_view *)
