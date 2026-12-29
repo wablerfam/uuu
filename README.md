@@ -6,6 +6,7 @@ A single-page application library for OCaml 5. It builds on [Eio](https://github
 - **Views** are plain OCaml expressions written in the shape of [htmlit](https://erratique.ch/software/htmlit).
 - **Rendering** follows [React](https://react.dev): Suspense, transitions, memo and lazy.
 - **Outside-world work** (fetching, timers, storage) is written by the app as ordinary OCaml effects and handlers. uuu only owns the frontend lifecycle: fibers, where handlers are installed, cancellation and redrawing.
+- **Proofs** fit in: an atom can hold the state of a specification proved in [Rocq](https://rocq-prover.org) and extracted to OCaml, and `uuu.stm` checks the rest of the app against it with [qcheck-stm](https://github.com/ocaml-multicore/multicoretests). See `examples/05_verified`, a shopping cart whose checkout is proved never to charge twice.
 
 ```ocaml
 let count_atom = Uuu.atom 0
@@ -69,7 +70,7 @@ Then add `uuu` to the `libraries` of your executable and build it with `--effect
 
 ## Development
 
-The repository uses a Nix dev shell with a project-local opam root.
+The repository uses a Nix dev shell with a project-local opam root. The shell also has Rocq, which `make build` uses to check the proofs of `examples/05_verified`.
 
 ```sh
 nix develop -c make setup         # once: create .opam/ and install dependencies
@@ -99,6 +100,7 @@ Examples (`examples/`):
 | `02_react` | React features: a todo (forms through `FormData` and `Form.reset`, keyed lists, `El.memo`), tabs (`Uuu.transition` with `isPending`, `El.view_transition`, `El.suspense`, Fragments with `El.splice`), cards that open with a shared-element view transition, and transition types that pick the slide direction and settings (`El.lazy'`) |
 | `03_react_jotai` | Jotai atoms in a notes app: primitive, derived, write-only and read-write atoms, async atoms, `on_mount_atom`, per-id atoms and refetching; `fieldset disabled` while saving |
 | `04_effect` | effects and handlers: the same `Find_account` effect served by a fetch handler (abortable) or by a fake one (`?fake`); failures raised into `El.suspense` and recreated with `El.key` |
+| `05_verified` | an app built on a proof: a shopping cart and checkout whose logic is specified and proved in Rocq (`Spec.v`: a cart is never charged twice, cannot change while it is being paid, and orders are never lost; `make build` checks the proofs and extracts `spec.ml`), whose atom holds that specification's state and steps it (`shop.ml`), and whose connection to the payment API is checked against the specification with qcheck-stm through `uuu.stm` (`test/`, run by `make test`) |
 
 ## Guide
 
@@ -264,6 +266,38 @@ El.view_transition ~default:"tab-content" (El.div [ content ])
 - A memo is not a boundary. Waits and errors go to the nearest suspense.
 - `El.lazy' load` is React's `lazy`. The first render runs `load ()` inside a read atom, so handlers apply and the nearest suspense waits. The loaded view function is then remembered by the store. `lazy` is an OCaml keyword, hence the prime.
 
+### Proofs and model-based tests (uuu.stm)
+
+uuu keeps the logic of an app apart from the outside world: atoms hold plain values, read and write atoms are plain functions, and fetching and timers are effects answered by a handler. So the logic can be a pure function proved in Rocq, and the rest can be checked against it. `examples/05_verified`, a shopping cart with a checkout, is built this way, in three layers:
+
+1. **Rocq proves the specification.** `Spec.v` has the state of the shop, `step : state -> cmd -> state`, and theorems: pressing pay again while paying changes nothing, so a cart is never charged twice; the cart cannot change while it is being paid; an empty cart is never charged; a payment that succeeds records the cart that was paid; a declined payment keeps the cart; orders are never lost. `make build` checks the proofs and extracts `spec.ml`.
+2. **The app runs the proved code.** `shop.ml` keeps `Spec.state` in an atom and changes it only with `Spec.step`. What is left is the connection to the outside world: perform `Charge` with the cart when a step starts a payment, and turn how it ended into `Paid` or `Declined`.
+3. **qcheck-stm checks the connection.** `uuu.stm` runs the real atoms with a fake payment API that the commands answer step by step. After every command, the atom must equal what `Spec.step` says, and the carts sent to the payment API must be exactly those whose checkout was accepted. A failure shrinks to a short sequence of commands, such as `Add Cake; Add Bagel; Checkout` showing a cart charged with its items in another order.
+
+`uuu.stm` is built when qcheck-stm is installed. For each generated sequence of commands it runs the atoms in a store of their own (`with_store`), runs each command as an event handler does (`spawn`), settles, and compares what `observe` reads with the model:
+
+```ocaml
+module Shop_test = struct
+  type cmd = Add of item | Checkout | Reply of string
+  type env = string Uuu_stm.Answers.t (* a fake payment API answered by commands *)
+
+  let handler answers f =
+    match f () with () -> () | effect Charge _, k -> Effect.Deep.continue k (Uuu_stm.Answers.wait answers)
+
+  let run answers = function
+    | Add item -> Shop.send (Add item)
+    | Checkout -> Uuu.set_atom checkout_atom ()
+    | Reply receipt -> Uuu_stm.Answers.answer answers receipt
+
+  let next_state cmd state = (* Spec.step *)
+  let observe _ = Uuu.get_atom shop_atom (* the specification's state, compared as is *)
+  (* type state, init_state, arb_cmd, show_cmd, show_state, precond, init_env *)
+end
+
+module Test = Uuu_stm.Make (Shop_test)
+(* Test.agree_test ~sw ~count:500 ~name:"shop" is a QCheck test *)
+```
+
 ## Compatibility
 
 ### Jotai
@@ -362,6 +396,7 @@ All of this lives in `lib/`, about 1,600 lines. The public surface is `lib/uuu.m
 | `lib/at.ml`, `lib/el.ml` | the `At` and `El` builders (htmlit-style) |
 | `examples/` | examples and a small dev server (`serve.ml`, cohttp-eio) |
 | `perf/` | performance tests: atom propagation in node (`atom/`) and js-framework-benchmark operations in headless Chrome (`rows/`, `browser.mjs`) |
+| `lib/stm/` | `uuu.stm`, qcheck-stm tests of atoms (optional) |
 | `test/atom/` | atom tests, run in node through `Uuu.with_store` |
 | `test/pages/` | pages that exercise the renderer (`regions`, `dom`) |
 | `test/browser.mjs` | headless Chrome checks over the examples and test pages (DevTools Protocol) |

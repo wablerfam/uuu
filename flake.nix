@@ -8,8 +8,8 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       devShells.${system}.default = pkgs.mkShell {
-        # node runs the tests compiled with js_of_ocaml
-        packages = [ pkgs.nodejs pkgs.opam pkgs.pkg-config ];
+        # node runs the tests compiled with js_of_ocaml; rocq checks the proofs of examples/05_verified
+        packages = [ pkgs.nodejs pkgs.opam pkgs.pkg-config pkgs.rocq-core ];
         # Keeps the opam root inside the project so ~/.opam is not touched
         shellHook = ''
           export OPAMROOT="$PWD/.opam"

@@ -1,0 +1,40 @@
+; make build checks the proofs in Spec.v and extracts the specification to spec.ml, which the app runs as is
+
+(rule
+ (targets spec.ml spec.mli)
+ (deps Spec.v)
+ (action
+  (run rocq compile -q -w -extraction-default-directory %{deps})))
+
+; The extracted specification (generated code, so its warnings are off)
+
+(library
+ (name spec)
+ (modules spec)
+ (modes byte)
+ (flags
+  (:standard -w -a)))
+
+; The atoms of the shop: they connect the specification to the outside world (checked by test/)
+
+(library
+ (name shop)
+ (modules shop)
+ (modes byte)
+ (libraries eio uuu spec))
+
+(executable
+ (name main)
+ (modules main)
+ (modes js)
+ (js_of_ocaml
+  (flags
+   (:standard --effects=cps)))
+ (libraries brr eio_brr uuu spec shop))
+
+; Copy index.html to _build too, so it can be served
+
+(rule
+ (alias default)
+ (deps index.html main.bc.js)
+ (action (progn)))

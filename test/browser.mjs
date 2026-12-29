@@ -246,6 +246,29 @@ await send("Page.navigate", { url: `http://127.0.0.1:${port}/examples/04_effect/
 await sleep(300);
 check("04_effect: ?fake fetches with the fake handler", await until(async () => (await text()).includes("account 1: fake 1")), await text());
 
+// 05_verified: a shop whose cart and checkout are proved in Rocq
+await open("examples/05_verified");
+const disabled = () => evaluate("[...document.querySelectorAll('button')].map((b) => b.disabled)");
+check("05_verified: an empty cart cannot be paid", (await text()).includes("pay $0") && (await disabled()).at(-1), await text());
+await click("add coffee");
+await click("add cake");
+check("05_verified: the cart shows what was added", (await text()).includes("remove coffee") && (await text()).includes("remove cake") && (await text()).includes("pay $8"), await text());
+await click("pay $8");
+await click("paying...");
+await sleep(50);
+check("05_verified: while paying, every button is disabled", (await text()).includes("paying...") && (await disabled()).every((d) => d), await disabled());
+check("05_verified: a paid cart becomes an order and the cart empties", await until(async () => (await text()).includes("order 1: coffee, cake ($8), receipt R-001") && (await text()).includes("pay $0")), await text());
+check("05_verified: pressing pay twice charged once", !(await text()).includes("order 2"), await text());
+await click("add cake");
+await click("add cake");
+await click("add cake");
+await click("pay $15");
+check("05_verified: a declined payment keeps the cart", await until(async () => (await text()).includes("declined: over the card limit") && (await text()).includes("pay $15")), await text());
+await click("remove cake");
+await click("pay $10");
+check("05_verified: after a decline the cart can be changed and paid", await until(async () => (await text()).includes("order 2: cake, cake ($10), receipt R-002")), await text());
+check("05_verified: earlier orders are kept", (await text()).includes("order 1: coffee, cake ($8)"), await text());
+
 // regions: the order of the places that rerender
 await open("test/pages/regions");
 const mounts = () => evaluate("window.mounts");
