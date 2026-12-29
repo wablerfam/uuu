@@ -21,3 +21,16 @@ let run ?(store = default_store) ?(handler = fun f -> f ()) ~view () =
     let (_ : unit -> unit) = spawn store action in
     ()
   done
+
+(* ===== Tests ===== *)
+
+(* Run an action in its own fiber in the current store, the same way run runs an event action *)
+let spawn action = Atom.spawn (current ()) action
+
+(* Resume from a microtask. The Eio scheduler runs every fiber that can run before it gives the JavaScript turn back,
+   so by then no fiber can run any more (fibers waiting on JavaScript, such as timers and fetch, are not waited for) *)
+let settle () =
+  Eio_js_backend.await
+    ~setup:(fun ~resolve ~reject:_ ->
+      ignore (Jv.call Jv.global "queueMicrotask" [| Jv.callback ~arity:1 (fun _ -> resolve ()) |]))
+    ~cancel:ignore

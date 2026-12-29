@@ -123,6 +123,7 @@ Uuu.set_atom reset_atom ()
 - `on_mount_atom atom f` runs `f` in a fiber while `atom` is mounted. On unmount the fiber is cancelled, so write cleanup with `Fun.protect`.
 - Atoms are only definitions; their state lives in a `store`. Use `create_store`, `default_store`, `run ~store`, and `with_store store f` for tests without a screen.
 - Inside `with_store`, `sub_atom atom f` is Jotai's `store.sub`.
+- Inside `with_store`, `spawn f` runs `f` in its own fiber the way a click runs an event handler, and `settle ()` waits until no fiber can run (every computation and action has finished or waits on something, such as an `Eio.Promise`), so tests can drive atoms step by step without timing.
 - Calling `set_atom` inside a view or a read atom raises `Invalid_argument`. Atoms that read each other in a cycle fail with `Failure`.
 
 There are no utils such as `atomFamily` or `atomWithRefresh`. Write them with plain OCaml:

@@ -392,6 +392,64 @@ let reuse () =
          Uuu.set_atom count_atom (`Value 2);
          first = 10 && Uuu.get_atom slow_atom = 20 && !notified > 0))
 
+(* spawn runs an action the way a click does, and settle waits until no fiber can run, without timing (Ask is the effect defined above) *)
+
+let testing () =
+  let status_atom = Uuu.atom `Idle in
+  let (answer : int Eio.Promise.t), resolver = Eio.Promise.create () in
+  let fetch_atom = Uuu.read_atom (fun () -> Effect.perform Ask) in
+  let run_atom =
+    Uuu.write_atom (fun () ->
+        Uuu.set_atom status_atom (`Value `Running);
+        let value = Uuu.get_atom fetch_atom in
+        Uuu.set_atom status_atom (`Value (`Done value)))
+  in
+  let handler f =
+    match f () with () -> () | effect Ask, k -> Effect.Deep.continue k (Eio.Promise.await answer)
+  in
+  test ~handler (fun () ->
+      let (_ : unit -> unit) = Uuu.spawn (fun () -> Uuu.set_atom run_atom ()) in
+      Uuu.settle ();
+      check "settle: an action runs until it waits on a promise"
+        (Uuu.get_atom status_atom = `Running);
+      Eio.Promise.resolve resolver 7;
+      Uuu.settle ();
+      check "settle: once answered, the computation and the action finish"
+        (Uuu.get_atom status_atom = `Done 7));
+  let asked = Stdlib.ref 0 in
+  let handler f =
+    match f () with
+    | () -> ()
+    | effect Ask, k ->
+        incr asked;
+        Effect.Deep.continue k 1
+  in
+  test ~handler (fun () ->
+      let (_ : unit -> unit) = Uuu.spawn (fun () -> ignore (Effect.perform Ask)) in
+      Uuu.settle ();
+      check "spawn: the handler of with_store is installed in the action" (!asked = 1));
+  let done_atom = Uuu.atom false in
+  test (fun () ->
+      let (_ : unit -> unit) =
+        Uuu.spawn (fun () ->
+            sleep 20;
+            Uuu.set_atom done_atom (`Value true))
+      in
+      Uuu.settle ();
+      check "settle: does not wait for a timer" (not (Uuu.get_atom done_atom));
+      sleep 40;
+      check "spawn: the action keeps running after settle" (Uuu.get_atom done_atom));
+  let count_atom = Uuu.atom 0 in
+  test (fun () ->
+      let stop =
+        Uuu.spawn (fun () ->
+            sleep 20;
+            Uuu.set_atom count_atom (`Value 1))
+      in
+      stop ();
+      sleep 40;
+      check "spawn: the returned function stops the action" (Uuu.get_atom count_atom = 0))
+
 let () =
   Eio_brr.start @@ fun () ->
   List.iter
@@ -414,6 +472,7 @@ let () =
       get_in_handler;
       transitive_wait;
       reuse;
+      testing;
     ];
   if !failures > 0 then (
     Printf.printf "%d failed\n" !failures;

@@ -4,4 +4,4 @@
  (name uuu)
  (public_name uuu)
  (modes byte)
- (libraries brr eio eio_brr))
+ (libraries brr eio eio_brr eio_js_backend))

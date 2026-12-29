@@ -126,6 +126,23 @@ val with_store : ?handler:((unit -> unit) -> unit) -> store -> (unit -> 'a) -> '
     (such as {!on_mount_atom} handlers) are stopped, and in-progress computations and subscriptions
     are dropped (the same [store] can be used again) *)
 
+(** {2 Tests}
+
+    For tests inside {!with_store} that drive atoms the way the screen does, without timing *)
+
+val spawn : (unit -> unit) -> unit -> unit
+(** [spawn f] runs [f ()] in its own fiber in the current store, the same way an event handler
+    attached with {!At.on} runs (the handler of {!with_store} is installed, and {!get_atom} reads
+    without subscribing). [f] starts at once and [spawn] returns when [f] first waits (or finishes),
+    without waiting for it to finish; it returns a function that stops it. An exception in [f] is
+    only printed to the console *)
+
+val settle : unit -> unit
+(** [settle ()] waits until no fiber can run any more: every computation and action has finished or
+    is waiting. Waiting on an [Eio.Promise] counts as waiting, so a fake API that holds its answer
+    in a promise can be answered step by step. Fibers waiting on JavaScript (timers, fetch, ...) are
+    not waited for *)
+
 (** {1 The view tree (same shape as htmlit)} *)
 
 (** Attributes *)
