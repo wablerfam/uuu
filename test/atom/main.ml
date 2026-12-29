@@ -518,7 +518,16 @@ let trees () =
   let open Uuu in
   test (fun () ->
       let root children =
-        [ Tree_element { tag = "div"; at = [ ("class", "x y"); ("id", "root") ]; children } ]
+        [
+          Tree_element
+            {
+              tag = "div";
+              key = None;
+              at = [ ("class", "x y"); ("id", "root") ];
+              on = [];
+              children;
+            };
+        ]
       in
       check
         "render_tree: a suspense whose content waits shows the fallback, one that raises shows \
@@ -529,6 +538,71 @@ let trees () =
       set_atom name_atom (`Value "b");
       check "render_tree: once computed, the content, with the current values"
         (render_tree view = root [ Tree_text "b"; Tree_text "7"; Tree_text "broken" ]))
+
+let events () =
+  let items_atom = Uuu.atom [ "a"; "b" ] in
+  let clicked_atom = Uuu.atom [] in
+  let prevented = Stdlib.ref false in
+  let view () =
+    let open Uuu in
+    El.ul
+      (List.map
+         (fun item ->
+           El.key item
+             (El.li
+                [
+                  El.button
+                    ~at:
+                      [
+                        At.on Brr.Ev.click (fun ev ->
+                            Brr.Ev.prevent_default ev;
+                            prevented := true;
+                            fun () ->
+                              set_atom clicked_atom (`Update (fun items -> items @ [ item ])));
+                      ]
+                    [ El.txt item ];
+                ]))
+         (get_atom items_atom))
+  in
+  let open Uuu in
+  test (fun () ->
+      let buttons () =
+        match render_tree view with
+        | [ Tree_element { children = items; _ } ] ->
+            List.map
+              (function
+                | Tree_element { key; children = [ button ]; _ } -> (key, button)
+                | _ -> failwith "not an item")
+              items
+        | _ -> failwith "not a list"
+      in
+      let items = buttons () in
+      check "render_tree: an element has the key of El.key"
+        (List.map fst items = [ Some "a"; Some "b" ]);
+      check "render_tree: an element lists the events it listens to"
+        (match List.assoc (Some "b") items with
+        | Tree_element { on = [ "click" ]; _ } -> true
+        | _ -> false);
+      fire (List.assoc (Some "b") items) "click";
+      Uuu.settle ();
+      check "fire: calls the handler with an event, and runs the action it returns"
+        (get_atom clicked_atom = [ "b" ] && !prevented);
+      check "fire: an element that does not listen raises"
+        (match fire (List.assoc (Some "a") items) "input" with
+        | () -> false
+        | exception Invalid_argument _ -> true);
+      let disabled_atom = Uuu.atom 0 in
+      (match
+         render_tree (fun () ->
+             El.button
+               ~at:
+                 [ At.disabled; At.on Brr.Ev.click (fun _ () -> set_atom disabled_atom (`Value 1)) ]
+               [])
+       with
+      | [ button ] -> fire button "click"
+      | _ -> ());
+      Uuu.settle ();
+      check "fire: a disabled button gets no event, as in the browser" (get_atom disabled_atom = 0))
 
 let families () =
   let made = Stdlib.ref 0 in
@@ -605,6 +679,7 @@ let () =
       testing;
       loadables;
       trees;
+      events;
       families;
       no_interleaving;
     ];

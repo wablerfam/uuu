@@ -37,8 +37,15 @@ let settle () =
 
 (* What a first draw of view shows, without the DOM *)
 type tree = Render.tree =
-  | Tree_element of { tag : string; at : (string * string) list; children : tree list }
+  | Tree_element of {
+      tag : string;
+      key : string option;
+      at : (string * string) list;
+      on : string list;
+      children : tree list;
+    }
   | Tree_text of string
   | Tree_raw of string
 
 let render_tree view = Render.render_tree (current ()) view
+let fire = Render.fire

@@ -554,11 +554,18 @@ end
 
 (** {1 Testing the view} *)
 
-(** What {!render_tree} returns: elements with their attributes (several [class] and [style] joined
-    into one, as in the DOM; event handlers and refs are left out) and text. Keys, splices and
-    regions leave no trace, as in the DOM *)
+(** What {!render_tree} returns: elements and text. Splices and regions leave no trace, as in the
+    DOM. A tree holds no functions, so trees can be compared with [=] *)
 type tree =
-  | Tree_element of { tag : string; at : (string * string) list; children : tree list }
+  | Tree_element of {
+      tag : string;
+      key : string option;
+          (** the key of {!El.key} on this element (on a region or splice, on its top elements) *)
+      at : (string * string) list;
+          (** the attributes (several [class] and [style] joined into one, as in the DOM) *)
+      on : string list;  (** the names of the events listened to with {!At.on}, for {!fire} *)
+      children : tree list;
+    }
   | Tree_text of string
   | Tree_raw of string  (** HTML put with {!El.unsafe_raw}, as is *)
 
@@ -571,6 +578,16 @@ val render_tree : (unit -> El.html) -> tree list
     only a redraw keeps (the previous content in a {!start_transition}, the error state of a
     suspense) is not reproduced. Use it inside {!with_store} (or uuu.stm) to check what the view
     shows for a state *)
+
+val fire : ?event:Jv.t -> tree -> string -> unit
+(** [fire tree name] dispatches the event [name] (["click"] and so on) to an element of the last
+    {!render_tree}, as the browser would (like calling [props.onClick()] in React's test renderer):
+    each handler attached with {!At.on} for [name] is called with the event, and the action it
+    returns runs in its own fiber, as {!spawn} does. There is no DOM, so the event is [event], by
+    default an object with [type] and [preventDefault] and [stopPropagation] that do nothing;
+    handlers that read more from it (the target, a form) need an [event] that has it. As in the
+    browser, a disabled [button], [input], [select] or [textarea] gets no event, so nothing happens.
+    Raises [Invalid_argument] if the element does not listen to [name] *)
 
 (** {1 Talking to the outside world}
 

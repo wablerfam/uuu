@@ -126,7 +126,7 @@ Uuu.set_atom reset_atom ()
 - Atoms are only definitions; their state lives in a `store`. Use `create_store`, `default_store`, `run ~store`, and `with_store store f` for tests without a screen.
 - Inside `with_store`, `sub_atom atom f` is Jotai's `store.sub`.
 - Inside `with_store`, `spawn f` runs `f` in its own fiber the way a click runs an event handler, and `settle ()` waits until no fiber can run (every computation and action has finished or waits on something, such as an `Eio.Promise`), so tests can drive atoms step by step without timing.
-- Inside `with_store`, `render_tree view` renders the view without the DOM and returns what a first draw shows, like React's test renderer: a suspense whose content waits shows its `fallback`, and one whose content raises shows its `error`. Tests can check what the screen shows for a state.
+- Inside `with_store`, `render_tree view` renders the view without the DOM and returns what a first draw shows, like React's test renderer: a suspense whose content waits shows its `fallback`, and one whose content raises shows its `error`. Elements carry their `El.key` and the names of the events they listen to, and `fire tree "click"` dispatches an event to one, running its handler as a click would. Tests can check what the screen shows for a state, and drive the app through its buttons.
 - `loadable atom` is Jotai's `loadable`: a read atom that never waits, `` `Loading `` while `atom` is computing, then `` `Has_data v `` or `` `Has_error e ``. Tests can read whether an atom is still waiting.
 - `let family, remove = atom_family make` is Jotai's `atomFamily`: `family param` makes `make param` once and returns the same atom after that, and `remove param` forgets it. Params are compared structurally, not with `Object.is`.
 - Fibers switch only when one waits. Reading with `get_atom` and then writing with `set_atom`, with no wait in between, is never interleaved with another event handler, so a step function can read a state and set the next one without two clicks both seeing the old state.
@@ -338,6 +338,7 @@ Differences:
 | `lazy` | `El.lazy'` |
 | `<ViewTransition>` | `El.view_transition` |
 | `react-test-renderer` (`create(element).toJSON()`) | `Uuu.render_tree view` inside `Uuu.with_store` |
+| `props.onClick()` on a test renderer element | `Uuu.fire tree "click"` |
 | `addTransitionType` | `Uuu.add_transition_type` |
 
 Differences:
