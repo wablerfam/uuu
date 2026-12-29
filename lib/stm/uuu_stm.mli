@@ -83,3 +83,101 @@ module Make (S : Spec) : sig
   (** A test that runs [count] generated sequences of commands, each in a store run in a fiber under
       [sw] *)
 end
+
+(** {1 Atoms stepped by a specification}
+
+    For a {!Uuu.step_atom} the model needs no hand-written [next_state]: it is the specification's
+    [step] itself, with the jobs being done. Each user command and each reply to a job is stepped
+    with [step]; the jobs it returns are done one after another, as {!Uuu.step_atom} does them.
+    After every command, the test checks the state of the atom, the jobs waiting for a reply (so a
+    job done twice, or not at all, or with other contents, fails), and what the view shows.
+
+    {[
+    module Shop_test = struct
+      type state = Shop.state
+      type cmd = Shop.cmd
+      type job = Shop.job
+      type reply = Approve of string | Decline of string
+      type view = bool list (* which buttons are disabled *)
+
+      let atom = Shop.shop_atom
+      let init = Spec.init
+      let step = Spec.step
+      let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined m
+      let handler reply f =
+        match f () with
+        | () -> ()
+        | effect Shop.Charge items, k -> (
+            match reply (Spec.Charge items) with
+            | Approve receipt -> Effect.Deep.continue k receipt
+            | Decline m -> Effect.Deep.discontinue k (Shop.Payment_declined m))
+      let run cmd = (* press the button for cmd: Uuu.render_tree, then Uuu.fire *)
+      let view () = (* read the buttons of Uuu.render_tree View.view *)
+      let expected_view state = (* what the specification says they should be *)
+      (* arb_cmd, arb_reply, precond, show_state, show_cmd, show_job, show_view *)
+    end
+
+    module Test = Uuu_stm.Make_step (Shop_test)
+    ]} *)
+
+module type Step_spec = sig
+  type state
+  (** The specification's state. Compared with [=] *)
+
+  type cmd
+  (** The specification's commands *)
+
+  type job
+  (** The jobs the specification's [step] returns. Compared with [=] *)
+
+  type reply
+  (** What the fake API answers a job with *)
+
+  type view
+  (** What the test reads from the view. Compared with [=] *)
+
+  val atom : (state, cmd, unit) Uuu.atom
+  (** The atom under test, made with {!Uuu.step_atom} *)
+
+  val init : state
+
+  val step : state -> cmd -> state * job list
+  (** The specification's [step] (the one the atom runs) *)
+
+  val answer : job -> reply -> cmd
+  (** The command the atom's [perform] should make of [job] when the fake API answers [reply]. This
+      is what is checked about [perform] *)
+
+  val arb_cmd : state -> cmd QCheck.arbitrary
+  (** The commands the user gives (not the ones that are replies to jobs) *)
+
+  val arb_reply : reply QCheck.arbitrary
+
+  val precond : state -> cmd -> bool
+  (** Whether the user can give the command in this state (for example, there is a button for it) *)
+
+  val handler : (job -> reply) -> (unit -> unit) -> unit
+  (** The fake API: a handler, as in {!Uuu.run}, that answers each effect a job performs with
+      [reply job], which waits until a command answers it *)
+
+  val run : cmd -> unit
+  (** Gives the command as the user would, for example by pressing its button with {!Uuu.fire} on
+      {!Uuu.render_tree} *)
+
+  val view : unit -> view
+  (** Reads the view, for example with {!Uuu.render_tree} *)
+
+  val expected_view : state -> view
+  (** What the view should show in a state, from the specification's functions *)
+
+  val show_state : state -> string
+  val show_cmd : cmd -> string
+  val show_job : job -> string
+  val show_view : view -> string
+end
+
+module Make_step (S : Step_spec) : sig
+  val agree_test : sw:Eio.Switch.t -> count:int -> name:string -> QCheck.Test.t
+  (** A test that runs [count] generated sequences of user commands and replies, each in a store run
+      in a fiber under [sw] *)
+end

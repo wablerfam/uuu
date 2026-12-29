@@ -6,6 +6,8 @@
      its content; when an atom it read changes, it reads again
    - the ~error of El.suspense: once it shows an error it stays so until recreated, so an expected failure is better
      returned as a value than raised
+   - Uuu.step_atom: its state starts at init and changes only by step (a command from the user, or the command perform
+     made of a job's result), so every state it holds is reachable
    Only Corelib is used, so the list lemmas are proved here and apps can use them *)
 
 Local Open Scope list_scope.
@@ -87,3 +89,24 @@ Definition no_fallback_again (inv : S -> Prop) (next : S -> S -> Prop) (show : S
   forall s s' a, inv s -> next s s' -> show s = Some a -> show s' = Some a.
 
 End Suspense.
+
+(* ===== Uuu.step_atom ===== *)
+
+Section Steps.
+
+(* The state, the commands, and the jobs step asks for *)
+Context {S C J : Type}.
+
+(* The states a Uuu.step_atom ~init ~step can hold. A job's result comes back as a command too, and could be any command,
+   so these are the states some sequence of commands leads to *)
+Inductive reachable (init : S) (step : S -> C -> S * list J) : S -> Prop :=
+  | reachable_init : reachable init step init
+  | reachable_step : forall s c, reachable init step s -> reachable init step (fst (step s c)).
+
+(* An invariant that holds at init and that step keeps holds in every state the atom holds (so on the screen) *)
+Theorem invariant :
+  forall init step (inv : S -> Prop),
+  inv init -> (forall s c, inv s -> inv (fst (step s c))) -> forall s, reachable init step s -> inv s.
+Proof. intros init step inv H0 Hs s Hr; induction Hr; auto. Qed.
+
+End Steps.

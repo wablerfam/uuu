@@ -1,10 +1,20 @@
-; make build checks the proofs in Spec.v and extracts the specification to spec.ml, which the app runs as is
+; make build checks the proofs in Spec.v and extracts the specification to spec.ml, which the app runs as is.
+; Spec.v requires uuu's Uuu.v (an app copies it with %{lib:uuu:rocq/Uuu.v}; here it is in the repository)
+
+(rule
+ (copy ../../rocq/Uuu.v Uuu.v))
+
+(rule
+ (targets Uuu.vo Uuu.glob)
+ (deps Uuu.v)
+ (action
+  (run rocq compile -q %{deps})))
 
 (rule
  (targets spec.ml spec.mli)
- (deps Spec.v)
+ (deps Spec.v Uuu.vo)
  (action
-  (run rocq compile -q -w -extraction-default-directory %{deps})))
+  (run rocq compile -q -w -extraction-default-directory Spec.v)))
 
 ; The extracted specification (generated code, so its warnings are off)
 
@@ -15,13 +25,21 @@
  (flags
   (:standard -w -a)))
 
-; The atoms of the shop: they connect the specification to the outside world (checked by test/)
+; The atom of the shop: how its jobs are done (checked by test/)
 
 (library
  (name shop)
  (modules shop)
  (modes byte)
  (libraries eio uuu spec))
+
+; The screen (test/ draws it too)
+
+(library
+ (name shop_view)
+ (modules shop_view)
+ (modes byte)
+ (libraries brr uuu spec shop))
 
 (executable
  (name main)
@@ -30,7 +48,7 @@
  (js_of_ocaml
   (flags
    (:standard --effects=cps)))
- (libraries brr eio_brr uuu spec shop))
+ (libraries brr eio_brr uuu spec shop shop_view))
 
 ; Copy index.html to _build too, so it can be served
 

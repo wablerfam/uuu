@@ -161,6 +161,9 @@ let lazy' load =
 (* Attaches a key that pairs the node with the previous draw. On list items, reordering does not recreate them. *)
 let key key node = Keyed (key, node)
 
+(* Rows keyed by their position (row i gets the key i), as Uuu.v's kept assumes *)
+let indexed render items = List.mapi (fun i item -> key (string_of_int i) (render i item)) items
+
 (* If render is the same as before (==) and arg is equal (equal, default shallow_equal like React.memo), it is not rerun when an outer region redraws. When an atom read with get inside changes, only this part redraws. *)
 let memo ?(equal = shallow_equal) render arg =
   let error e =

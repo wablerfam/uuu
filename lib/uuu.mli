@@ -76,6 +76,35 @@ val atom_family :
     tuple or record built again finds the same atom; params must not contain functions. Create it at
     the top level *)
 
+(** {2 Atoms for specifications proved in Rocq}
+
+    These match the definitions in [rocq/Uuu.v], installed with uuu (see {!El.indexed} too) *)
+
+val step_atom :
+  init:'state ->
+  step:('state -> 'cmd -> 'state * 'job list) ->
+  perform:('job -> 'cmd) ->
+  ('state, 'cmd, unit) atom
+(** [step_atom ~init ~step ~perform] is an atom whose state starts at [init] and changes only by
+    [step], the shape a specification extracted from Rocq has ([step] returns the next state and the
+    jobs to do, such as fetching). Reading it gives the state. [set_atom atom cmd] steps the state
+    with [cmd] without waiting in between (so two clicks never both see the old state), then runs
+    each job in order: [perform job] does it (with effects answered by the handler) and returns the
+    command saying how it ended (turn expected failures into commands, and re-raise
+    [Eio.Cancel.Cancelled]), and that command is stepped the same way (its jobs run before the next
+    job). [set_atom] returns when every job has finished. So every state it holds is reachable from
+    [init] by [step] ([reachable] in [Uuu.v]): an invariant proved for [init] and [step] holds for
+    every state on the screen. The type of the atom only lets commands in, so there is no other way
+    to change it *)
+
+val option_atom : (unit -> 'a option) -> ('a, nothing, unit) atom
+(** [option_atom read] is a read atom of the value [read ()] returns, which waits while it is [None]
+    (the nearest {!El.suspense} shows its [fallback]) and is recomputed when an atom read inside
+    changes. Pass a query of the specification, such as
+    [option_atom (fun () -> Spec.result (get_atom spec_atom) i)]: a suspense that reads it shows
+    what the query says, so a [no_fallback_again] proved for the query ([Uuu.v]) holds on the
+    screen. Make it once per argument ({!atom_family}) *)
+
 val on_mount_atom : ('value, 'arg, 'result) atom -> (unit -> unit) -> unit
 (** [on_mount_atom atom f] runs [f ()] in its own fiber only while [atom] is mounted (Jotai's
     onMount). It is stopped on unmount ([Eio.Cancel.Cancelled] is raised), so write cleanup with
@@ -476,6 +505,12 @@ module El : sig
       does not recreate the other items. When the order changes, nodes are moved so that as few as
       possible move. It can be put on elements and on {!memo}; on text or a {!splice}, it goes on
       the region that wraps it *)
+
+  val indexed : (int -> 'a -> html) -> 'a list -> html list
+  (** [indexed render items] renders each item with [render i item] and gives row [i] the {!key}
+      [string_of_int i]. Rows keyed by their position are what [kept] in [Uuu.v] is about: a proof
+      that every row of the previous screen is still row [i] of the next one says that uuu keeps
+      their elements *)
 
   val memo : ?equal:('a -> 'a -> bool) -> ('a -> html) -> 'a -> html
   (** [memo render arg] is a region that renders [render arg]. When the outside is redrawn, it does

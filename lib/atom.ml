@@ -652,6 +652,25 @@ let atom_family make =
   in
   (get, Hashtbl.remove atoms)
 
+(* An atom stepped by a step function (one extracted from a Rocq specification). Writing a command steps the state with no wait
+   in between (so two clicks never both see the old state), then runs each job it returned in order with perform, and steps
+   the command perform made of it the same way (its jobs run before the next job). The state changes only through step *)
+let step_atom ~init ~step ~perform =
+  let state_atom = atom init in
+  let rec send cmd =
+    let state, jobs = step (get_atom state_atom) cmd in
+    set_atom state_atom (`Value state);
+    List.iter (fun job -> send (perform job)) jobs
+  in
+  read_write_atom (fun () -> get_atom state_atom) send
+
+(* A read atom of the value read returns, waiting (the nearest suspense shows its fallback) while it is None *)
+let option_atom read =
+  read_atom (fun () ->
+      match read () with
+      | Some value -> value
+      | None -> Eio.Promise.await (fst (Eio.Promise.create ())))
+
 (* React's useTransition. pending_atom is true until f passed to start finishes and the regions redrawn by set inside f are drawn (also while f waits, as in React's async transitions).
    Setting it true is an update outside the transition, so it is drawn right away *)
 let transition () =

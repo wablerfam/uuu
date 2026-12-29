@@ -6,4 +6,13 @@
  (js_of_ocaml
   (flags
    (:standard --effects=cps)))
- (libraries eio eio_brr uuu uuu.stm qcheck-core qcheck-core.runner spec shop))
+ (libraries
+  eio
+  eio_brr
+  uuu
+  uuu.stm
+  qcheck-core
+  qcheck-core.runner
+  spec
+  shop
+  shop_view))

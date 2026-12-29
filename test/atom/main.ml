@@ -604,6 +604,54 @@ let events () =
       Uuu.settle ();
       check "fire: a disabled button gets no event, as in the browser" (get_atom disabled_atom = 0))
 
+let steps () =
+  (* A counter. Fetch asks for two numbers ("a" and "b"); a reply of 0 asks again (its name with a prime) *)
+  let step count = function
+    | `Add n -> (count + n, [])
+    | `Fetch -> (count, [ "a"; "b" ])
+    | `Got (name, n) -> (count + n, if n = 0 then [ name ^ "'" ] else [])
+  in
+  let asked = Stdlib.ref [] in
+  let answers = Stdlib.ref [ 0; 10; 100 ] in
+  let perform name =
+    let n = List.hd !answers in
+    answers := List.tl !answers;
+    asked := !asked @ [ name ];
+    `Got (name, n)
+  in
+  let count_atom = Uuu.step_atom ~init:0 ~step ~perform in
+  test (fun () ->
+      Uuu.set_atom count_atom (`Add 1);
+      check "step_atom: reads the state stepped by the command" (Uuu.get_atom count_atom = 1);
+      Uuu.set_atom count_atom `Fetch;
+      check "step_atom: runs the jobs in order, and a reply's jobs before the next job"
+        (!asked = [ "a"; "a'"; "b" ]);
+      check "step_atom: steps each reply" (Uuu.get_atom count_atom = 111))
+
+let options () =
+  let value_atom = Uuu.atom None in
+  let some_atom = Uuu.option_atom (fun () -> Uuu.get_atom value_atom) in
+  test (fun () ->
+      let loadable = Uuu.loadable some_atom in
+      let (_ : unit -> unit) = Uuu.sub_atom loadable ignore in
+      check "option_atom: waits while None" (Uuu.get_atom loadable = `Loading);
+      Uuu.set_atom value_atom (`Value (Some 3));
+      Uuu.settle ();
+      check "option_atom: the value once Some" (Uuu.get_atom loadable = `Has_data 3))
+
+let indexed () =
+  let open Uuu in
+  test (fun () ->
+      match
+        render_tree (fun () ->
+            El.ul (El.indexed (fun i x -> El.li [ El.txtf "%d %s" i x ]) [ "a"; "b" ]))
+      with
+      | [ Tree_element { children; _ } ] ->
+          check "El.indexed: row i gets the key i"
+            (List.map (function Tree_element { key; _ } -> key | _ -> None) children
+            = [ Some "0"; Some "1" ])
+      | _ -> check "El.indexed: renders the rows" false)
+
 let families () =
   let made = Stdlib.ref 0 in
   let count_atom = Uuu.atom 1 in
@@ -682,6 +730,9 @@ let () =
       events;
       families;
       no_interleaving;
+      steps;
+      options;
+      indexed;
     ];
   if !failures > 0 then (
     Printf.printf "%d failed\n" !failures;

@@ -6,7 +6,7 @@ A single-page application library for OCaml 5. It builds on [Eio](https://github
 - **Views** are plain OCaml expressions written in the shape of [htmlit](https://erratique.ch/software/htmlit).
 - **Rendering** follows [React](https://react.dev): Suspense, transitions, memo and lazy.
 - **Outside-world work** (fetching, timers, storage) is written by the app as ordinary OCaml effects and handlers. uuu only owns the frontend lifecycle: fibers, where handlers are installed, cancellation and redrawing.
-- **Proofs** fit in: an atom can hold the state of a specification proved in [Rocq](https://rocq-prover.org) and extracted to OCaml, and `uuu.stm` checks the rest of the app against it with [qcheck-stm](https://github.com/ocaml-multicore/multicoretests). See `examples/05_verified`, a shopping cart whose checkout is proved never to charge twice.
+- **Proofs** fit in: `step_atom` runs a specification proved in [Rocq](https://rocq-prover.org) and extracted to OCaml, `rocq/Uuu.v` states uuu's screen rules for the proofs, and `uuu.stm` checks the rest of the app against the specification with [qcheck-stm](https://github.com/ocaml-multicore/multicoretests), pressing the real buttons. See `examples/05_verified`, a shopping cart whose checkout is proved never to charge twice.
 
 ```ocaml
 let count_atom = Uuu.atom 0
@@ -100,7 +100,7 @@ Examples (`examples/`):
 | `02_react` | React features: a todo (forms through `FormData` and `Form.reset`, keyed lists, `El.memo`), tabs (`Uuu.transition` with `isPending`, `El.view_transition`, `El.suspense`, Fragments with `El.splice`), cards that open with a shared-element view transition, and transition types that pick the slide direction and settings (`El.lazy'`) |
 | `03_react_jotai` | Jotai atoms in a notes app: primitive, derived, write-only and read-write atoms, async atoms, `on_mount_atom`, per-id atoms and refetching; `fieldset disabled` while saving |
 | `04_effect` | effects and handlers: the same `Find_account` effect served by a fetch handler (abortable) or by a fake one (`?fake`); failures raised into `El.suspense` and recreated with `El.key` |
-| `05_verified` | an app built on a proof: a shopping cart and checkout whose logic is specified and proved in Rocq (`Spec.v`: a cart is never charged twice, cannot change while it is being paid, and orders are never lost; `make build` checks the proofs and extracts `spec.ml`), whose atom holds that specification's state and steps it (`shop.ml`), and whose connection to the payment API is checked against the specification with qcheck-stm through `uuu.stm` (`test/`, run by `make test`) |
+| `05_verified` | an app built on a proof: a shopping cart and checkout whose logic is specified and proved in Rocq (`Spec.v`: a cart is charged only by an accepted checkout, exactly once, cannot change while it is being paid, and orders are never lost, each staying the same row of the list; `make build` checks the proofs and extracts `spec.ml`), run by `Uuu.step_atom` (`shop.ml`), drawn by `shop_view.ml`, and checked against the specification by `Uuu_stm.Make_step`, which presses the buttons of the screen with a fake payment API (`test/`, run by `make test`) |
 
 ## Guide
 
@@ -128,6 +128,8 @@ Uuu.set_atom reset_atom ()
 - Inside `with_store`, `spawn f` runs `f` in its own fiber the way a click runs an event handler, and `settle ()` waits until no fiber can run (every computation and action has finished or waits on something, such as an `Eio.Promise`), so tests can drive atoms step by step without timing.
 - Inside `with_store`, `render_tree view` renders the view without the DOM and returns what a first draw shows, like React's test renderer: a suspense whose content waits shows its `fallback`, and one whose content raises shows its `error`. Elements carry their `El.key` and the names of the events they listen to, and `fire tree "click"` dispatches an event to one, running its handler as a click would. Tests can check what the screen shows for a state, and drive the app through its buttons.
 - `loadable atom` is Jotai's `loadable`: a read atom that never waits, `` `Loading `` while `atom` is computing, then `` `Has_data v `` or `` `Has_error e ``. Tests can read whether an atom is still waiting.
+- `step_atom ~init ~step ~perform` runs a step function `state -> cmd -> state * job list`, the shape a Rocq specification extracts to. Reading it gives the state; setting a command steps it, then does each job with `perform` (which returns the command saying how the job ended) and steps that too. The state changes only by `step`. See [Proofs](#proofs-and-model-based-tests-uuustm).
+- `option_atom read` waits while `read ()` is `None` and is its value once it is `Some`, so a suspense shows what a query of the specification says.
 - `let family, remove = atom_family make` is Jotai's `atomFamily`: `family param` makes `make param` once and returns the same atom after that, and `remove param` forgets it. Params are compared structurally, not with `Object.is`.
 - Fibers switch only when one waits. Reading with `get_atom` and then writing with `set_atom`, with no wait in between, is never interleaved with another event handler, so a step function can read a state and set the next one without two clicks both seeing the old state.
 - Calling `set_atom` inside a view or a read atom raises `Invalid_argument`. Atoms that read each other in a cycle fail with `Failure`.
@@ -264,35 +266,54 @@ El.view_transition ~default:"tab-content" (El.div [ content ])
 
 uuu keeps the logic of an app apart from the outside world: atoms hold plain values, read and write atoms are plain functions, and fetching and timers are effects answered by a handler. So the logic can be a pure function proved in Rocq, and the rest can be checked against it. `examples/05_verified`, a shopping cart with a checkout, is built this way, in three layers:
 
-1. **Rocq proves the specification.** `Spec.v` has the state of the shop, `step : state -> cmd -> state`, and theorems: pressing pay again while paying changes nothing, so a cart is never charged twice; the cart cannot change while it is being paid; an empty cart is never charged; a payment that succeeds records the cart that was paid; a declined payment keeps the cart; orders are never lost. `make build` checks the proofs and extracts `spec.ml`.
-2. **The app runs the proved code.** `shop.ml` keeps `Spec.state` in an atom and changes it only with `Spec.step`. What is left is the connection to the outside world: perform `Charge` with the cart when a step starts a payment, and turn how it ended into `Paid` or `Declined`.
-3. **qcheck-stm checks the connection.** `uuu.stm` runs the real atoms with a fake payment API that the commands answer step by step. After every command, the atom must equal what `Spec.step` says, and the carts sent to the payment API must be exactly those whose checkout was accepted. A failure shrinks to a short sequence of commands, such as `Add Cake; Add Bagel; Checkout` showing a cart charged with its items in another order.
+1. **Rocq proves the specification.** `Spec.v` has the state of the shop and `step : state -> cmd -> state * job list`, which returns the next state and the jobs to do (here `Charge items`). It proves that only an accepted checkout charges, exactly the cart shown, once; that the cart cannot change while it is being paid; that an empty cart is never charged; that paying never starts with an empty cart in any state the app can reach; that a payment that succeeds records the cart that was paid; that a declined payment keeps the cart; and that each order stays the same row of the list. `make build` checks the proofs and extracts `spec.ml`.
+2. **The app runs the proved code.** `shop.ml` is one line of state, `Uuu.step_atom ~init:Spec.init ~step:Spec.step ~perform`, and `perform`, which does a job: it performs `Charge` and turns how the payment ended into `Paid` or `Declined`. The view sets commands on the atom and asks the specification whether a button can be pressed.
+3. **qcheck-stm checks the rest.** `Uuu_stm.Make_step` presses the buttons of the real view (`render_tree`, `fire`) with a fake payment API that replies answer one at a time. Its model is `Spec.step` itself, so there is no hand-written model: after every command, the atom must be what `Spec.step` says, the payments waiting for a reply must be exactly the jobs `Spec.step` returned, and every button must be disabled exactly when the specification says. A failure shrinks to a short sequence of commands, such as `Add Coffee; Add Bagel; Checkout` showing a cart charged with its items in another order.
 
-`uuu.stm` is built when qcheck-stm is installed. For each generated sequence of commands it runs the atoms in a store of their own (`with_store`), runs each command as an event handler does (`spawn`), settles, and compares what `observe` reads with the model:
+`rocq/Uuu.v`, installed with uuu, states what the proofs rely on from uuu, so a specification can be proved in its terms:
+
+| `Uuu.v` | uuu |
+|---|---|
+| `reachable init step`, `invariant`: an invariant that `init` has and `step` keeps holds in every state | `Uuu.step_atom ~init ~step ~perform` changes its state only by `step` |
+| `kept grows old new`: every row of `old` is still the same row of `new` (`kept_refl`, `kept_app`, `kept_last`) | `El.indexed` keys row `i` with `i`, and `El.key` keeps the element of a key |
+| `no_fallback_again inv next show`: a suspense showing a value never falls back | `Uuu.option_atom` waits while a query is `None`, and `El.suspense` shows its fallback while waiting |
+
+It also has the list lemmas Corelib lacks. A spec copies it next to itself with `%{lib:uuu:rocq/Uuu.v}` and requires it. That uuu draws by these rules is checked by uuu's tests, not proved.
+
+The test of 05 is the specification's functions plus how the user and the payment API act:
 
 ```ocaml
 module Shop_test = struct
-  type cmd = Add of item | Checkout | Reply of string
-  type env = string Uuu_stm.Answers.t (* a fake payment API answered by commands *)
+  type state = Shop.state
+  type cmd = Shop.cmd
+  type job = Shop.job
+  type reply = Approve of string | Decline of string | Crash
+  type view = (string * bool) list (* each button's label, and whether it is disabled *)
 
-  let handler answers f =
-    match f () with () -> () | effect Charge _, k -> Effect.Deep.continue k (Uuu_stm.Answers.wait answers)
+  let atom = Shop.shop_atom
+  let init = Spec.init
+  let step = Spec.step
 
-  let run answers = function
-    | Add item -> Shop.send (Add item)
-    | Checkout -> Uuu.set_atom checkout_atom ()
-    | Reply receipt -> Uuu_stm.Answers.answer answers receipt
+  (* What Shop.perform should turn a reply into *)
+  let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined (Card_declined m) | ...
 
-  let next_state cmd state = (* Spec.step *)
-  let observe _ = Uuu.get_atom shop_atom (* the specification's state, compared as is *)
-  (* type state, init_state, arb_cmd, show_cmd, show_state, precond, init_env *)
+  (* The fake payment API: a charge waits for its reply *)
+  let handler reply f =
+    match f () with
+    | () -> ()
+    | effect Shop.Charge items, k -> (match reply (Spec.Charge items) with Approve r -> Effect.Deep.continue k r | ...)
+
+  let run cmd = (* find the button for cmd in Uuu.render_tree Shop_view.view, and Uuu.fire it *)
+  let view () = (* the buttons of Uuu.render_tree Shop_view.view *)
+  let expected_view shop = (* add and remove are disabled while paying, pay when not Spec.can_checkout *)
+  (* arb_cmd, arb_reply, precond, show_state, show_cmd, show_job, show_view *)
 end
 
-module Test = Uuu_stm.Make (Shop_test)
+module Test = Uuu_stm.Make_step (Shop_test)
 (* Test.agree_test ~sw ~count:500 ~name:"shop" is a QCheck test *)
 ```
 
-The screen can be part of the specification too. `rocq/Uuu.v`, installed with uuu, states uuu's screen rules in Rocq: `kept grows old new` says every row of `old` is still the same row of `new` (rows drawn with `El.key i` are kept, not recreated), and `no_fallback_again` says a suspense that shows a value never falls back to its fallback. It also has the list lemmas that Corelib lacks. A spec copies it with `%{lib:uuu:rocq/Uuu.v}`, requires it, and proves the screen it wants in those terms; the test then renders the view with `render_tree`, presses its buttons with `fire`, and compares keys, fallbacks and disabled buttons with the spec.
+For atoms not made with `step_atom`, `Uuu_stm.Make` takes a hand-written model (`next_state`) and an `observe` that reads the atoms. `uuu.stm` is built when qcheck-stm is installed. For each generated sequence of commands it runs the atoms in a store of their own (`with_store`), runs each command as an event handler does (`spawn`), and settles before comparing.
 
 ## Compatibility
 
