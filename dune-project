@@ -5,7 +5,7 @@
 ; Generates uuu.opam. make setup has opam install these dependencies
 (generate_opam_files true)
 
-(version 0.1.0)
+(version 0.1.1)
 
 (authors wablerfam)
 

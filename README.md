@@ -27,7 +27,7 @@ let view () =
 let () = Uuu.run ~view ()
 ```
 
-> Status: experimental (0.1.0). A hobby project, written largely with AI. The API is still moving, and it is not on opam.
+> Status: experimental (0.1.1). A hobby project, written largely with AI. The API is still moving, and it is not on opam.
 
 ## Acknowledgements and principles
 
