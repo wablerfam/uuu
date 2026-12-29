@@ -298,6 +298,9 @@ check("regions: after waiting, restores the hidden content with its typed value"
 check("regions: refs in restored content are called again once visible",
   (await evaluate("JSON.stringify(window.refs)")) === JSON.stringify(["detach", "attach "]),
   await evaluate("JSON.stringify(window.refs)"));
+check("regions: when restored content has a new inline ref, only the new one is called, and the old cleanup is not lost",
+  await evaluate("(() => { const r = window.inlineRefs; const n = (p) => r.filter((x) => x.startsWith(p)).length; return n('attach') - n('detach') === 1 && r.at(-1).startsWith('attach'); })()"),
+  await evaluate("JSON.stringify(window.inlineRefs)"));
 await click("fix");
 await sleep(50);
 check("regions: a suspense that caught an exception stays in error until recreated (as in React's ErrorBoundary)", (await text()).includes("broken error"), await text());
@@ -306,6 +309,20 @@ await sleep(400);
 check("regions: does not draw later into a place removed while waiting", !(await text()).includes("slow"), await text());
 await click("toggle");
 check("regions: draws the new value when shown again", await until(async () => (await text()).includes("slow 3")), await text());
+check("regions: the first reveal of a suspense shows its content", await until(async () => (await text()).includes("reveal 0")), await text());
+await click("reveal");
+await sleep(50);
+check("regions: after the first reveal, waiting in the content shows this suspense's fallback (the content does not take over a memo of the fallback)",
+  (await text()).includes("reveal loading") && !(await text()).includes("reveal outer loading"), await text());
+check("regions: then the new content", await until(async () => (await text()).includes("reveal 1")), await text());
+check("regions: on the first reveal, the fallback is removed and the content is new (it does not reuse the fallback's elements)",
+  await evaluate("window.fallbackEl !== undefined && document.querySelector('#first') !== window.fallbackEl && !window.fallbackEl.isConnected"),
+  await evaluate("String(window.fallbackEl && window.fallbackEl.id)"));
+check("regions: a suspense in error shows its error", (await text()).includes("swap error"), await text());
+await click("swap");
+await sleep(50);
+check("regions: a memo put where a suspense in error was is drawn (it does not keep the suspense's state)",
+  (await text()).includes("swapped") && !(await text()).includes("swap error"), await text());
 
 // dom: whether the DOM matches what the HTML syntax would give
 await open("test/pages/dom");

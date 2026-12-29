@@ -378,7 +378,9 @@ let track_view_transition el old_at at =
 
 (* At.ref cleanups (kept only while the element is in the DOM), and the elements and refs to call once they are in the DOM. *)
 let refs = Jv.new' (Jv.get Jv.global "WeakMap") [||]
-let pending_refs = Stdlib.ref []
+
+(* Refs to call once the elements are in the DOM. None: the element has no ref any more (cancels an earlier entry) *)
+let pending_refs : (Brr.El.t * (Brr.El.t -> unit -> unit) option) list Stdlib.ref = Stdlib.ref []
 let ref_of at = List.find_map (function Ref f -> Some f | _ -> None) at
 
 (* Calls the ref cleanup. *)
@@ -397,18 +399,31 @@ let track_ref el old_at at =
   | Some old, Some f when old == f -> ()
   | old, f ->
       if Option.is_some old then detach_ref el;
-      Option.iter (fun f -> pending_refs := (el, f) :: !pending_refs) f
+      if Option.is_some old || Option.is_some f then pending_refs := (el, f) :: !pending_refs
 
-(* Calls pending refs, children first (as in React). Skips elements not in the DOM (removed before being placed). *)
+(* Calls pending refs, children first (as in React). Skips elements not in the DOM (removed before being placed). Only the
+   latest entry of an element counts (restored content is queued with its previous ref, then the redraw may change it) *)
 let attach_refs () =
-  let pending = List.rev !pending_refs in
+  let seen = Jv.new' (Jv.get Jv.global "Set") [||] in
+  let pending =
+    List.fold_left
+      (fun pending (el, f) ->
+        let el_jv = Brr.El.to_jv el in
+        if Jv.to_bool (Jv.call seen "has" [| el_jv |]) then pending
+        else (
+          ignore (Jv.call seen "add" [| el_jv |]);
+          (el, f) :: pending))
+      [] !pending_refs
+  in
   pending_refs := [];
   List.iter
     (fun (el, f) ->
-      if Jv.to_bool (Jv.get (Brr.El.to_jv el) "isConnected") then
-        match f el with
-        | cleanup -> ignore (Jv.call refs "set" [| Brr.El.to_jv el; Jv.Id.to_jv cleanup |])
-        | exception e -> Console.error [ Jstr.v ("exception in ref: " ^ message_of e) ])
+      match f with
+      | Some f when Jv.to_bool (Jv.get (Brr.El.to_jv el) "isConnected") -> (
+          match f el with
+          | cleanup -> ignore (Jv.call refs "set" [| Brr.El.to_jv el; Jv.Id.to_jv cleanup |])
+          | exception e -> Console.error [ Jstr.v ("exception in ref: " ^ message_of e) ])
+      | _ -> ())
     pending
 
 (* Calls f on each element with a ref in an instance, children first. Content hidden by an inner region is skipped; that region handles it when it restores. *)
@@ -931,8 +946,8 @@ and patch sw ns ?key ~slot instance node =
   | Raw_instance { raw = old_raw; _ }, Raw raw when old_raw = raw -> instance
   (* Keep the region and redraw it with the new content. If the memo function and argument are the same as before, it is not rerun
      (a closure over outer values is a new function on every draw, so it is redrawn, not skipped). *)
-  | Region_instance region, Region { fallback; error; boundary = _; render; memo }
-    when region.key = key ->
+  | Region_instance region, Region { fallback; error; boundary; render; memo }
+    when region.key = key && region.boundary = boundary ->
       (match (region.memo, memo) with
       | Some (old_render, old_arg, _), Some (new_render, new_arg, equal)
         when old_render == new_render && equal old_arg new_arg && not region.scheduled ->
@@ -1134,9 +1149,17 @@ and draw sw region =
                 List.iter (fun node -> ignore (Jv.call node "remove" [||])) (nodes_of instance))
               region.children;
             restore ();
-            List.iter (iter_refs (fun el f -> pending_refs := (el, f) :: !pending_refs)) hidden;
+            List.iter (iter_refs (fun el f -> pending_refs := (el, Some f) :: !pending_refs)) hidden;
             region.children <- hidden;
             region.hidden <- None
+        (* The first reveal: remove the fallback, and draw the content anew (as in React, the content does not reuse the fallback) *)
+        | false, true, None ->
+            List.iter
+              (fun instance ->
+                dispose instance;
+                List.iter (fun node -> ignore (Jv.call node "remove" [||])) (nodes_of instance))
+              region.children;
+            region.children <- []
         | _ -> ());
         region.showing_fallback <- fallback;
         region.drawn <- true;
