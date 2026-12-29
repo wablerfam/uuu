@@ -292,6 +292,8 @@ module Test = Uuu_stm.Make (Shop_test)
 (* Test.agree_test ~sw ~count:500 ~name:"shop" is a QCheck test *)
 ```
 
+The screen can be part of the specification too. `rocq/Uuu.v`, installed with uuu, states uuu's screen rules in Rocq: `kept grows old new` says every row of `old` is still the same row of `new` (rows drawn with `El.key i` are kept, not recreated), and `no_fallback_again` says a suspense that shows a value never falls back to its fallback. It also has the list lemmas that Corelib lacks. A spec copies it with `%{lib:uuu:rocq/Uuu.v}`, requires it, and proves the screen it wants in those terms; the test then renders the view with `render_tree`, presses its buttons with `fire`, and compares keys, fallbacks and disabled buttons with the spec.
+
 ## Compatibility
 
 ### Jotai
@@ -395,6 +397,7 @@ All of this lives in `lib/`, about 1,600 lines. The public surface is `lib/uuu.m
 | `examples/` | examples and a small dev server (`serve.ml`, cohttp-eio) |
 | `perf/` | performance tests: atom propagation in node (`atom/`) and js-framework-benchmark operations in headless Chrome (`rows/`, `browser.mjs`) |
 | `lib/stm/` | `uuu.stm`, qcheck-stm tests of atoms (optional) |
+| `rocq/Uuu.v` | uuu's screen rules (`El.key`, `El.suspense`) in Rocq, installed for specifications to require |
 | `test/atom/` | atom tests, run in node through `Uuu.with_store` |
 | `test/pages/` | pages that exercise the renderer (`regions`, `dom`) |
 | `test/browser.mjs` | headless Chrome checks over the examples and test pages (DevTools Protocol) |

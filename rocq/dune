@@ -1,0 +1,15 @@
+; uuu's screen rules for specifications proved in Rocq. Installed with uuu (lib/uuu/rocq/Uuu.v), so an app copies it next
+; to its Spec.v with %{lib:uuu:rocq/Uuu.v} and compiles both. make build checks it when rocq is there
+
+(install
+ (section lib)
+ (package uuu)
+ (files
+  (Uuu.v as rocq/Uuu.v)))
+
+(rule
+ (targets Uuu.vo Uuu.glob)
+ (deps Uuu.v)
+ (enabled_if %{bin-available:rocq})
+ (action
+  (run rocq compile -q %{deps})))
