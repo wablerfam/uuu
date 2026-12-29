@@ -61,7 +61,9 @@ val unwrap : ('value, 'arg, 'result) atom -> ('value option, 'arg, 'result) atom
     the computation ends. If the computation raises, reading it raises the same exception (as in
     Jotai, errors are still thrown, so an {!El.suspense} shows its [error]). Reading it never waits,
     so no {!El.suspense} shows its [fallback] for it. Writing it writes [atom]. The same [atom]
-    always gives the same unwrapped atom *)
+    always gives the same unwrapped atom. A computation it is waiting for goes on when it is
+    unmounted, and its value is kept for the next read (as Jotai keeps a pending promise when an
+    atom is unmounted; unlike {!read_atom}'s own unmount, which stops it) *)
 
 val atom_family :
   ('param -> ('value, 'arg, 'result) atom) ->
