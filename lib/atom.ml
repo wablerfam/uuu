@@ -726,18 +726,44 @@ let step_atom ~init:(init, init_jobs) ~step ~perform =
     set_atom state_atom (`Value state);
     run jobs
   and run jobs = List.iter (fun job -> send (perform job)) jobs in
-  (* The init jobs start the first time the atom is read in a store, as a read atom starts fetching, in a fiber of their
-     own like an event handler's action (so unmounting does not stop them) *)
-  let started = store_ref false in
+  (* The init jobs start the first time the atom is read in a running store, as a read atom starts fetching, in a fiber of
+     their own like an event handler's action (so unmounting does not stop them). first holds, per store, the init jobs
+     not performed yet and whether they are running. If with_store ends while they run, the job being performed and the
+     ones after it start again on the next read (it never returned a command, so the state did not step for it). If
+     perform raises, the rest are dropped, as in set_atom *)
+  let first = store_ref (init_jobs, false) in
+  (* Bumped when the init jobs are stopped, so the next read computes again and starts them *)
+  let stopped = atom 0 in
   read_write_atom
     (fun () ->
-      let started = get_atom started in
+      ignore (get_atom stopped);
+      let first = get_atom first in
       let store = current () in
-      if (not !started) && store.context <> None then (
-        started := true;
-        match init_jobs with
-        | [] -> ()
-        | jobs -> ignore (spawn store (fun () -> run jobs) : unit -> unit));
+      (match !first with
+      | _ :: _, false when store.context <> None ->
+          let rec go () =
+            match fst !first with
+            | [] -> ()
+            | job :: jobs ->
+                let cmd = perform job in
+                first := (jobs, true);
+                send cmd;
+                go ()
+          in
+          first := (fst !first, true);
+          ignore
+            (spawn store (fun () ->
+                 match go () with
+                 | () -> first := ([], false)
+                 | exception (Eio.Cancel.Cancelled _ as e) ->
+                     first := (fst !first, false);
+                     stopped.write store (`Update succ);
+                     raise e
+                 | exception e ->
+                     first := ([], false);
+                     raise e)
+              : unit -> unit)
+      | _ -> ());
       get_atom state_atom)
     send
 
@@ -779,22 +805,25 @@ let transition () =
    When f ends, fibers forked inside it (on_mount and others) are stopped, and in-flight computations and subscriptions are dropped (the store can be used again) *)
 let with_store ?(handler = fun f -> f ()) store f =
   let result = Stdlib.ref None in
-  (try
-     Eio.Switch.run @@ fun sw ->
-     store.context <- Some (handler, sw);
-     ( Eio.Fiber.with_binding current_store store @@ fun () ->
-       match handler (fun () -> result := Some (f ())) with
-       | () -> ()
-       | effect Get read, k -> (
-           match value_of store read with
-           | value -> Effect.Deep.continue k value
-           | exception e -> Effect.Deep.discontinue k e) );
-     Eio.Switch.fail sw Stopped
-   with Stopped -> ());
-  store.context <- None;
-  (* State types differ per atom, but only abandon is called, so any type will do *)
-  Ids.iter (fun _ state -> (Obj.obj state : (unit, unit) state).abandon ()) store.states;
-  Ids.reset store.waits;
+  (* Clean up even when f raises (a failed test), so the store can be used again *)
+  ( Fun.protect ~finally:(fun () ->
+        store.context <- None;
+        (* State types differ per atom, but only abandon is called, so any type will do *)
+        Ids.iter (fun _ state -> (Obj.obj state : (unit, unit) state).abandon ()) store.states;
+        Ids.reset store.waits)
+  @@ fun () ->
+    try
+      Eio.Switch.run @@ fun sw ->
+      store.context <- Some (handler, sw);
+      ( Eio.Fiber.with_binding current_store store @@ fun () ->
+        match handler (fun () -> result := Some (f ())) with
+        | () -> ()
+        | effect Get read, k -> (
+            match value_of store read with
+            | value -> Effect.Deep.continue k value
+            | exception e -> Effect.Deep.discontinue k e) );
+      Eio.Switch.fail sw Stopped
+    with Stopped -> () );
   match !result with
   | Some value -> value
   | None -> failwith "the handler of Uuu.with_store did not call f"

@@ -707,6 +707,81 @@ let unwrap_unmount () =
       check "unwrap: unmounted while loading, the computation goes on and is not redone"
         (Uuu.get_atom unwrapped = Some 4 && !computes = 1))
 
+(* Reusing a store in another with_store. A computation, the first jobs of a step atom and an unwrap left unfinished in
+   the previous one are not stuck in the next one *)
+let store_reuse () =
+  let answer = Stdlib.ref None in
+  let reply value = Option.iter (fun resolver -> Eio.Promise.resolve resolver value) !answer in
+  let slow_atom =
+    Uuu.read_atom (fun () ->
+        let promise, resolver = Eio.Promise.create () in
+        answer := Some resolver;
+        Eio.Promise.await promise)
+  in
+  let store = Uuu.create_store () in
+  (try
+     Uuu.with_store store (fun () ->
+         let (_ : unit -> unit) = Uuu.spawn (fun () -> ignore (Uuu.get_atom slow_atom)) in
+         Uuu.settle ();
+         failwith "a failed test")
+   with Failure _ -> ());
+  let result = Stdlib.ref None in
+  Uuu.with_store store (fun () ->
+      let (_ : unit -> unit) = Uuu.spawn (fun () -> result := Some (Uuu.get_atom slow_atom)) in
+      Uuu.settle ();
+      reply 5;
+      Uuu.settle ());
+  check
+    "with_store: after f raised, the store can be used again (a computation left unfinished is \
+     redone)"
+    (!result = Some 5);
+  let job_answer = Stdlib.ref None in
+  let step_atom =
+    Uuu.step_atom ~init:(0, [ () ])
+      ~step:(fun state () -> (state + 1, []))
+      ~perform:(fun () ->
+        let promise, resolver = Eio.Promise.create () in
+        job_answer := Some resolver;
+        Eio.Promise.await promise)
+  in
+  let store = Uuu.create_store () in
+  Uuu.with_store store (fun () ->
+      ignore (Uuu.get_atom step_atom);
+      Uuu.settle ());
+  Uuu.with_store store (fun () ->
+      ignore (Uuu.get_atom step_atom);
+      Uuu.settle ();
+      Option.iter (fun resolver -> Eio.Promise.resolve resolver ()) !job_answer;
+      Uuu.settle ();
+      check
+        "step_atom: first jobs left unfinished by the previous with_store start again in the next \
+         one"
+        (Uuu.get_atom step_atom = 1));
+  let unwrapped = Uuu.unwrap slow_atom in
+  let store = Uuu.create_store () in
+  Uuu.with_store store (fun () -> ignore (Uuu.get_atom unwrapped));
+  Uuu.with_store store (fun () ->
+      ignore (Uuu.get_atom unwrapped);
+      Uuu.settle ();
+      reply 6;
+      Uuu.settle ();
+      check "unwrap: left waiting by the previous with_store, it gets the value in the next one"
+        (Uuu.get_atom unwrapped = Some 6));
+  (* The atom finished, but the previous with_store ended before the wait saw it *)
+  let unwrapped = Uuu.unwrap slow_atom in
+  let store = Uuu.create_store () in
+  Uuu.with_store store (fun () ->
+      ignore (Uuu.get_atom unwrapped);
+      Uuu.settle ();
+      reply 7;
+      Eio.Fiber.yield ());
+  Uuu.with_store store (fun () ->
+      Uuu.settle ();
+      check
+        "unwrap: when the atom finished as the previous with_store ended, the next one gets the \
+         value"
+        (Uuu.get_atom unwrapped = Some 7))
+
 let fire_more () =
   let open Uuu in
   let log_atom = atom [] in
@@ -841,6 +916,7 @@ let () =
       options;
       options_unmounted;
       unwrap_unmount;
+      store_reuse;
       fire_more;
       indexed;
     ];

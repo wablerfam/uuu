@@ -91,17 +91,18 @@ val step_atom :
     next state and the jobs to do, such as fetching; [init] is the first state and the jobs to do
     first, like Elm's [init]). Reading it gives the state. The first time it is read in a store, it
     starts [jobs] in a fiber of their own, as an event handler's action (like a read atom that
-    starts fetching when first read; unmounting does not stop them), run as below.
-    [set_atom atom cmd] steps the state with [cmd] without waiting in between (so two clicks never
-    both see the old state), then runs each job in order: [perform job] does it (with effects
-    answered by the handler) and returns the command saying how it ended (turn expected failures
-    into commands, and re-raise [Eio.Cancel.Cancelled]), and that command is stepped the same way
-    (its jobs run before the next job). [set_atom] returns when every job has finished. So every
-    state it holds is reachable from [state] by [step] ([reachable] in [Uuu.v]): an invariant proved
-    for [init] and [step] holds for every state on the screen. The type of the atom only lets
-    commands in, so there is no other way to change it. If [perform] raises (other than
-    [Eio.Cancel.Cancelled]), [set_atom] raises it and the jobs left are not run: the state stays as
-    the steps so far left it *)
+    starts fetching when first read; unmounting does not stop them), run as below. If the store
+    stops them (as {!with_store} does when it returns), the unfinished ones start again the next
+    time it is read. [set_atom atom cmd] steps the state with [cmd] without waiting in between (so
+    two clicks never both see the old state), then runs each job in order: [perform job] does it
+    (with effects answered by the handler) and returns the command saying how it ended (turn
+    expected failures into commands, and re-raise [Eio.Cancel.Cancelled]), and that command is
+    stepped the same way (its jobs run before the next job). [set_atom] returns when every job has
+    finished. So every state it holds is reachable from [state] by [step] ([reachable] in [Uuu.v]):
+    an invariant proved for [init] and [step] holds for every state on the screen. The type of the
+    atom only lets commands in, so there is no other way to change it. If [perform] raises (other
+    than [Eio.Cancel.Cancelled]), [set_atom] raises it and the jobs left are not run: the state
+    stays as the steps so far left it *)
 
 val option_atom : (unit -> 'a option) -> ('a, nothing, unit) atom
 (** [option_atom read] is a read atom of the value [read ()] returns, which waits while it is [None]
@@ -187,9 +188,9 @@ val with_store : ?handler:((unit -> unit) -> unit) -> store -> (unit -> 'a) -> '
 (** [with_store ~handler store f] runs [f ()] in [store] and returns its result. Inside [f], atoms
     can be read and written with {!get_atom}, {!set_atom} and {!sub_atom}, and read atoms are
     computed ([handler] is as in {!run}). Use it for tests that exercise atoms without a screen.
-    Call it inside Eio ([Eio_brr.start] and so on). When [f] returns, the fibers started inside it
-    (such as {!on_mount_atom} handlers) are stopped, and in-progress computations and subscriptions
-    are dropped (the same [store] can be used again) *)
+    Call it inside Eio ([Eio_brr.start] and so on). When [f] returns or raises, the fibers started
+    inside it (such as {!on_mount_atom} handlers) are stopped, and in-progress computations and
+    subscriptions are dropped (the same [store] can be used again) *)
 
 (** {2 Tests}
 
