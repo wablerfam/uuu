@@ -69,7 +69,8 @@ let pairs at =
   @ List.filter (fun (name, _) -> name <> "class" && name <> "style") attrs
 
 (* What a first draw shows, as a tree without the DOM (Uuu.render_tree, for tests). A suspense whose content waits shows its fallback,
-   and one whose content raises shows error. Waiting outside any suspense waits for the value; raising outside any suspense raises.
+   and one whose content raises shows error; it is kept in the tree with what it shows (Tree_suspense, for comparing with
+   no_fallback_again in Uuu.v). Waiting outside any suspense waits for the value; raising outside any suspense raises.
    key is the key of El.key, on the element or on the top elements of the region or splice it wraps. on are the names of the events
    listened to; the handlers are kept apart in handlers (a tree holds no functions, so trees compare with =) *)
 type tree =
@@ -82,6 +83,7 @@ type tree =
     }
   | Tree_text of string
   | Tree_raw of string
+  | Tree_suspense of { shows : [ `Fallback | `Error of exn | `Content ]; children : tree list }
 
 (* The handlers of an element of the last render_tree: its store, whether it is a form control the browser sends no events
    to (disabled, or inside a disabled fieldset), and each handler with its event name and once *)
@@ -150,14 +152,15 @@ let rec trees ?key ~in_disabled store = function
   | Region { fallback; error; render; _ } -> (
       let registered = !handlers in
       match trees ?key ~in_disabled store (read_view store render) with
-      | trees -> trees
+      | children -> [ Tree_suspense { shows = `Content; children } ]
       | exception Pending _ ->
           handlers := registered;
-          trees ?key ~in_disabled store fallback
+          [ Tree_suspense { shows = `Fallback; children = trees ?key ~in_disabled store fallback } ]
       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
       | exception e ->
           handlers := registered;
-          trees ?key ~in_disabled store (error e))
+          [ Tree_suspense { shows = `Error e; children = trees ?key ~in_disabled store (error e) } ]
+      )
 
 let rec render_tree store view =
   handlers := [];

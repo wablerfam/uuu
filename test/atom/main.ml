@@ -545,12 +545,24 @@ let trees () =
       check
         "render_tree: a suspense whose content waits shows the fallback, one that raises shows \
          error"
-        (render_tree view = root [ Tree_text "a"; Tree_text "loading"; Tree_text "broken" ]);
+        (render_tree view
+        = root
+            [
+              Tree_text "a";
+              Tree_suspense { shows = `Fallback; children = [ Tree_text "loading" ] };
+              Tree_suspense { shows = `Error (Failure "broken"); children = [ Tree_text "broken" ] };
+            ]);
       Option.iter (fun resolver -> Eio.Promise.resolve resolver 7) !answer;
       Uuu.settle ();
       set_atom name_atom (`Value "b");
       check "render_tree: once computed, the content, with the current values"
-        (render_tree view = root [ Tree_text "b"; Tree_text "7"; Tree_text "broken" ]))
+        (render_tree view
+        = root
+            [
+              Tree_text "b";
+              Tree_suspense { shows = `Content; children = [ Tree_text "7" ] };
+              Tree_suspense { shows = `Error (Failure "broken"); children = [ Tree_text "broken" ] };
+            ]))
 
 let events () =
   let items_atom = Uuu.atom [ "a"; "b" ] in

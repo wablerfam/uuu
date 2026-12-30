@@ -599,8 +599,9 @@ end
 
 (** {1 Testing the view} *)
 
-(** What {!render_tree} returns: elements and text. Splices and regions leave no trace, as in the
-    DOM. A tree holds no functions, so trees can be compared with [=] *)
+(** What {!render_tree} returns: elements, text, and each {!El.suspense} with what it shows. Splices
+    and the other regions leave no trace, as in the DOM. A tree holds no functions, so trees can be
+    compared with [=] (an [`Error] holds the exception, compared as exceptions are) *)
 type tree =
   | Tree_element of {
       tag : string;
@@ -613,16 +614,22 @@ type tree =
     }
   | Tree_text of string
   | Tree_raw of string  (** HTML put with {!El.unsafe_raw}, as is *)
+  | Tree_suspense of { shows : [ `Fallback | `Error of exn | `Content ]; children : tree list }
+      (** an {!El.suspense}: whether it shows its [fallback] (its content waits), its [error] (with
+          the exception its content raised) or its content, and the trees of what it shows. Unlike
+          React's test renderer, it stays in the tree, so a test can compare what each suspense
+          shows with a query of the specification ([no_fallback_again] in [Uuu.v]: [`Fallback] is
+          [None]) *)
 
 val render_tree : (unit -> El.html) -> tree list
 (** [render_tree view] renders [view ()] in the current store without the DOM and returns what a
     first draw would show (like React's test renderer, [create(element).toJSON()], deprecated in
     React 19). Atoms are read as on the screen: an {!El.suspense} whose content waits on an atom
-    still computing shows its [fallback], and one whose content raises shows its [error]. Waiting
-    outside any suspense waits until the value is there; raising outside any suspense raises. Each
-    call renders afresh, so what only a redraw keeps (the previous content in a {!start_transition},
-    the error state of a suspense) is not reproduced. Use it inside {!with_store} (or uuu.stm) to
-    check what the view shows for a state *)
+    still computing shows its [fallback], and one whose content raises shows its [error]
+    ({!Tree_suspense} says which). Waiting outside any suspense waits until the value is there;
+    raising outside any suspense raises. Each call renders afresh, so what only a redraw keeps (the
+    previous content in a {!start_transition}, the error state of a suspense) is not reproduced. Use
+    it inside {!with_store} (or uuu.stm) to check what the view shows for a state *)
 
 val fire : ?event:Jv.t -> tree -> string -> unit
 (** [fire tree name] dispatches the event [name] (["click"] and so on) to an element of the last

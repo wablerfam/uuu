@@ -46,6 +46,7 @@ type tree = Render.tree =
     }
   | Tree_text of string
   | Tree_raw of string
+  | Tree_suspense of { shows : [ `Fallback | `Error of exn | `Content ]; children : tree list }
 
 let render_tree view = Render.render_tree (current ()) view
 let fire = Render.fire

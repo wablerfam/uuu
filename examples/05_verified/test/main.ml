@@ -50,14 +50,15 @@ let show_view view =
 (* ===== the screen ===== *)
 
 let rec text = function
-  | Uuu.Tree_element { children; _ } -> String.concat "" (List.map text children)
+  | Uuu.Tree_element { children; _ } | Tree_suspense { children; _ } ->
+      String.concat "" (List.map text children)
   | Tree_text text | Tree_raw text -> text
 
 (* The buttons of the screen, in order *)
 let buttons () =
   let rec find = function
     | Uuu.Tree_element { tag = "button"; _ } as button -> [ button ]
-    | Tree_element { children; _ } -> List.concat_map find children
+    | Tree_element { children; _ } | Tree_suspense { children; _ } -> List.concat_map find children
     | Tree_text _ | Tree_raw _ -> []
   in
   List.concat_map find (Uuu.render_tree Shop_view.view)
