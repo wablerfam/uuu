@@ -116,7 +116,7 @@ end
             | Approve receipt -> Effect.Deep.continue k receipt
             | Decline m -> Effect.Deep.discontinue k (Shop.Payment_declined m))
       let run cmds = (* Uuu.render_tree once, then Uuu.fire the button of each cmd *)
-      let view () = (* read the buttons of Uuu.render_tree View.view *)
+      let view () = (* read the buttons of Uuu.render_tree Shop_view.view *)
       let expected_view state = (* what the specification says they should be *)
       (* arb_cmd, arb_reply, precond, show_state, show_cmd, show_job, show_view *)
     end

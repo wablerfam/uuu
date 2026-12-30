@@ -25,7 +25,7 @@ setup:
 	opam switch create default --empty
 	opam install . --deps-only --with-dev-setup --no-depexts -y
 
-# Runs the atom tests in node (test/atom, without caching results)
+# Runs the atom tests and the 05_verified check in node (without caching results)
 test:
 	opam exec -- dune test --force
 

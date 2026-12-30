@@ -23,6 +23,7 @@
   brr
   eio
   eio_brr
+  eio_js_backend
   js_of_ocaml-compiler
   (ocaml
    (>= 5.5))
@@ -36,4 +37,7 @@
   (ocamlformat
    (and
     :with-dev-setup
-    (= 0.30.0)))))
+    (= 0.30.0))))
+ (depopts
+  (qcheck-stm
+   (>= 0.10))))

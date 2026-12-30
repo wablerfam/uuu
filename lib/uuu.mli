@@ -310,10 +310,10 @@ module At : sig
   (** {2 Events}
 
       Each event's handler is called in its own fiber, so the next event is accepted even if the
-      previous handler has not finished (as in Jotai, there is no queueing). Inside a handler, read
-      and write with {!get_atom} and {!set_atom}, and effects may be performed. An exception is only
-      logged to the console and stops nothing else. Events in quick succession are all handled, in
-      the order they happened, without dropping any.
+      previous handler has not finished (as in Jotai, a handler does not wait for the one before).
+      Inside a handler, read and write with {!get_atom} and {!set_atom}, and effects may be
+      performed. An exception is only logged to the console and stops nothing else. Events in quick
+      succession are all handled, in the order they happened, without dropping any.
 
       Which element's handler is called is as in the DOM. Each element listens with real listeners,
       so propagation and ordering with listeners outside uuu are exactly the DOM's. If one element

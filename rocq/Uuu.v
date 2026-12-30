@@ -1,9 +1,11 @@
 (* The rules of uuu's screen, for specifications proved in Rocq. An app's Spec.v requires this, says what it draws in
    these terms, and proves the screen it wants on top of them. That uuu draws by these rules is checked by uuu's own tests,
    not proved here.
-   - El.key: on redraw, an element with a key that was on the previous screen stays (it is not recreated)
+   - El.key: on redraw, an element with a key that was on the previous screen stays (it is not recreated) if it has the
+     same tag and the same parent; El.indexed keys row i with i
    - El.suspense: while an atom read inside is still computing it shows its fallback, and once the atom has a value,
-     its content; when an atom it read changes, it reads again
+     its content; when an atom it read changes, it reads again (Uuu.option_atom waits while a
+     query of the specification is None, so show below is that query)
    - the ~error of El.suspense: once it shows an error it stays so until recreated, so an expected failure is better
      returned as a value than raised
    - Uuu.step_atom ~init:(init, jobs): its state starts at init and changes only by step (a command from the user, or
@@ -49,7 +51,7 @@ Section Keys.
 Context {R : Type}.
 
 (* A screen is its rows in order, row i drawn with El.key i. kept grows old new: every row of old is still row i of new,
-   so uuu keeps its element (if its tag is the same); grows says how a row may change and still be that element (its content is patched) *)
+   so uuu keeps its element (if its tag and parent are the same); grows says how a row may change and still be that element (its content is patched) *)
 Definition kept (grows : R -> R -> Prop) (old new : list R) : Prop :=
   forall i r, nth old i = Some r -> exists r', nth new i = Some r' /\ grows r r'.
 

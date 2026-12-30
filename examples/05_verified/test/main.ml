@@ -1,6 +1,6 @@
 (* Checks the shop with qcheck-stm (Uuu_stm.Make_step). Spec.step is proved in Spec.v and Uuu.step_atom runs it; what
    is left is how the app connects it to the outside world and to the screen. So the test presses the buttons of the
-   real screen (Uuu.render_tree and Uuu.fire), with a fake payment API that replies answer one by one. The model is
+   real screen (Uuu.render_tree and Uuu.fire), with a fake payment API whose replies come one by one. The model is
    Spec.step itself: after every command, the shop must be what Spec.step says, the payments waiting for a reply must be
    exactly the jobs Spec.step returned (none charged twice, none with other items), and each button must be disabled
    exactly when the specification says it cannot be used *)
@@ -111,7 +111,6 @@ module Shop_test = struct
         | Decline message -> Effect.Deep.discontinue k (Shop.Payment_declined message)
         | Crash -> Effect.Deep.discontinue k (Failure "crashed"))
 
-  (* Press the button, as the user does (a disabled button does nothing) *)
   (* Draw the screen once, and press the button of each command on it *)
   let run (cmds : cmd list) =
     let buttons = buttons () in

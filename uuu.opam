@@ -12,6 +12,7 @@ depends: [
   "brr"
   "eio"
   "eio_brr"
+  "eio_js_backend"
   "js_of_ocaml-compiler"
   "ocaml" {>= "5.5"}
   "cohttp-eio" {with-dev-setup}
@@ -20,6 +21,9 @@ depends: [
   "ocaml-lsp-server" {with-dev-setup}
   "ocamlformat" {with-dev-setup & = "0.30.0"}
   "odoc" {with-doc}
+]
+depopts: [
+  "qcheck-stm" {>= "0.10"}
 ]
 build: [
   ["dune" "subst"] {dev}

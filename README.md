@@ -74,22 +74,12 @@ The repository uses a Nix dev shell with a project-local opam root. The shell al
 
 ```sh
 nix develop -c make setup         # once: create .opam/ and install dependencies
-nix develop -c make perf         # performance tests (release build): atoms in node, rendering in headless Chrome
+nix develop -c make perf          # performance tests (release build): atoms in node, rendering in headless Chrome
 nix develop -c make build         # build the library and examples
 nix develop -c make serve         # serve examples on http://localhost:8080/
-nix develop -c make test          # atom tests (js_of_ocaml + node)
+nix develop -c make test          # atom tests and the 05_verified check (js_of_ocaml + node)
 nix develop -c make test-browser  # headless Chrome tests for the examples
 nix develop -c make fmt           # ocamlformat
-```
-
-Executables must be compiled with js_of_ocaml's effect support:
-
-```lisp
-(executable
- (name main)
- (modes js)
- (js_of_ocaml (flags (:standard --effects=cps)))
- (libraries uuu))
 ```
 
 Examples (`examples/`):
@@ -182,7 +172,7 @@ El.ul
 ```
 
 - `El`, `At`, `El.splice` (React's Fragment), `El.unsafe_raw` and `At.if'` work as in htmlit.
-- `El.key k node` pairs a node with the previous render, React's `key`. A key on text or a splice wraps it in its own region.
+- `El.key k node` pairs a node with the previous render, React's `key`. A key on text or a splice wraps it in its own region. `El.indexed render items` keys row `i` with `i`, for lists whose rows keep their position.
 - Keyed children are moved with a longest-increasing-subsequence pass, so the fewest DOM nodes move. Moves use `moveBefore` where the browser has it, so focus, iframes and playing media survive a reorder.
 - The view and the inside of every `El.suspense`, `El.memo` and `El.lazy'` are *regions*. A region re-runs when an atom it read changes, and only its diff reaches the DOM.
 
@@ -268,7 +258,7 @@ uuu keeps the logic of an app apart from the outside world: atoms hold plain val
 
 1. **Rocq proves the specification.** `Spec.v` has the state of the shop and `step : state -> cmd -> state * job list`, which returns the next state and the jobs to do (here `Charge items`). It proves that only an accepted checkout charges, exactly the cart shown, once; that the cart cannot change while it is being paid; that an empty cart is never charged; that paying never starts with an empty cart in any state the app can reach; that a payment that succeeds records the cart that was paid; that a declined payment keeps the cart; and that each order stays the same row of the list. `make build` checks the proofs and extracts `spec.ml`.
 2. **The app runs the proved code.** `shop.ml` is one line of state, `Uuu.step_atom ~init:(Spec.init, []) ~step:Spec.step ~perform`, and `perform`, which does a job: it performs `Charge` and turns how the payment ended into `Paid` or `Declined`. The view sets commands on the atom and asks the specification whether a button can be pressed.
-3. **qcheck-stm checks the rest.** `Uuu_stm.Make_step` presses the buttons of the real view (`render_tree`, `fire`) with a fake payment API that replies answer one at a time, sometimes the same button twice on the same screen, as a double click before it is drawn again. Its model is `Spec.step` itself, so there is no hand-written model: after every command, the atom must be what `Spec.step` says, the payments waiting for a reply must be exactly the jobs `Spec.step` returned, and every button must be disabled exactly when the specification says. A failure shrinks to a short sequence of commands, such as `Add Coffee; Add Bagel; Checkout` showing a cart charged with its items in another order.
+3. **qcheck-stm checks the rest.** `Uuu_stm.Make_step` presses the buttons of the real view (`render_tree`, `fire`) with a fake payment API whose replies come one at a time, sometimes the same button twice on the same screen, as a double click before it is drawn again. Its model is `Spec.step` itself, so there is no hand-written model: after every command, the atom must be what `Spec.step` says, the payments waiting for a reply must be exactly the jobs `Spec.step` returned, and every button must be disabled exactly when the specification says. A failure shrinks to a short sequence of commands, such as `Add Coffee; Add Bagel; Checkout` showing a cart charged with its items in another order.
 
 `rocq/Uuu.v`, installed with uuu, states what the proofs rely on from uuu, so a specification can be proved in its terms:
 
@@ -295,7 +285,7 @@ module Shop_test = struct
   let step = Spec.step
 
   (* What Shop.perform should turn a reply into *)
-  let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined (Card_declined m) | ...
+  let answer _ = function Approve receipt -> Spec.Paid receipt | Decline m -> Declined (Shop.Card_declined m) | ...
 
   (* The fake payment API: a charge waits for its reply *)
   let handler reply f =
@@ -420,7 +410,7 @@ All of this lives in `lib/`, about 2,500 lines. The public surface is `lib/uuu.m
 | `lib/stm/` | `uuu.stm`, qcheck-stm tests of atoms (optional) |
 | `rocq/Uuu.v` | uuu's rules in Rocq (`step_atom` as `reachable`, `El.key` as `kept`, `El.suspense` as `no_fallback_again`), installed for specifications to require |
 | `test/atom/` | atom tests, run in node through `Uuu.with_store` |
-| `test/pages/` | pages that exercise the renderer (`regions`, `dom`) |
+| `test/pages/` | pages that exercise the renderer (`regions`, `dom`, `view_transition`) |
 | `test/browser.mjs` | headless Chrome checks over the examples and test pages (DevTools Protocol) |
 
 ## Not yet
