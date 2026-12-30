@@ -27,7 +27,7 @@ let view () =
 let () = Uuu.run ~view ()
 ```
 
-> Status: experimental (0.1.1). A hobby project, written largely with AI. The API is still moving, and it is not on opam.
+> Status: experimental (0.1.2). A hobby project, written largely with AI. The API is still moving, and it is not on opam.
 
 ## Acknowledgements and principles
 
@@ -70,7 +70,7 @@ Then add `uuu` to the `libraries` of your executable and build it with `--effect
 
 ## Development
 
-The repository uses a Nix dev shell with a project-local opam root. The shell also has Rocq, which `make build` uses to check the proofs of `examples/05_verified`.
+The repository uses a Nix dev shell with a project-local opam root. The shell also has Rocq, which `make build` uses to check the proofs of `examples/05_verified`; without Rocq, that example does not build (`spec.ml` is extracted from the proofs).
 
 ```sh
 nix develop -c make setup         # once: create .opam/ and install dependencies
@@ -350,7 +350,7 @@ Differences:
 | `useTransition` (`[isPending, startTransition]`) | `let pending_atom, start = Uuu.transition ()` |
 | `lazy` | `El.lazy'` |
 | `<ViewTransition>` | `El.view_transition` |
-| `react-test-renderer` (`create(element).toJSON()`) | `Uuu.render_tree view` inside `Uuu.with_store` |
+| `react-test-renderer` (`create(element).toJSON()`, deprecated in React 19) | `Uuu.render_tree view` inside `Uuu.with_store` |
 | `props.onClick()` on a test renderer element | `Uuu.fire tree "click"` |
 | `addTransitionType` | `Uuu.add_transition_type` |
 

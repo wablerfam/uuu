@@ -616,13 +616,13 @@ type tree =
 
 val render_tree : (unit -> El.html) -> tree list
 (** [render_tree view] renders [view ()] in the current store without the DOM and returns what a
-    first draw would show (like React's test renderer, [create(element).toJSON()]). Atoms are read
-    as on the screen: an {!El.suspense} whose content waits on an atom still computing shows its
-    [fallback], and one whose content raises shows its [error]. Waiting outside any suspense waits
-    until the value is there; raising outside any suspense raises. Each call renders afresh, so what
-    only a redraw keeps (the previous content in a {!start_transition}, the error state of a
-    suspense) is not reproduced. Use it inside {!with_store} (or uuu.stm) to check what the view
-    shows for a state *)
+    first draw would show (like React's test renderer, [create(element).toJSON()], deprecated in
+    React 19). Atoms are read as on the screen: an {!El.suspense} whose content waits on an atom
+    still computing shows its [fallback], and one whose content raises shows its [error]. Waiting
+    outside any suspense waits until the value is there; raising outside any suspense raises. Each
+    call renders afresh, so what only a redraw keeps (the previous content in a {!start_transition},
+    the error state of a suspense) is not reproduced. Use it inside {!with_store} (or uuu.stm) to
+    check what the view shows for a state *)
 
 val fire : ?event:Jv.t -> tree -> string -> unit
 (** [fire tree name] dispatches the event [name] (["click"] and so on) to an element of the last
