@@ -63,22 +63,22 @@ let memory () =
   let l = ref [] in
   { load = (fun () -> !l); store = (fun q -> l := q) }
 
-type 'a delivered = Answered of ('a, string) result | Unreachable of string
+type error = Refused of string | Wrong_reply of string | Unreachable of string
 
-(* Sends an envelope until the reply to it comes, read by read, or tries times. A 4xx is an Error, and so is a 2xx that
-   read cannot read (the server's API is not the client's) *)
+(* Sends an envelope until the reply to it comes, read by read, or tries times *)
 let deliver read ~send ~wait ?tries body =
   let rec go n delay =
     match send body with
-    | Ok r when r.status / 100 = 4 -> Answered (Error (detail r))
+    | Ok r when r.status / 100 = 4 -> Error (Refused (detail r))
     | Ok { status; body } when status / 100 = 2 -> (
         match Option.bind (of_string body) read with
-        | Some reply -> Answered (Ok reply)
-        | None -> Answered (Error (Printf.sprintf "%d: the reply is not one to this call" status)))
+        | Some reply -> Ok reply
+        | None ->
+            Error (Wrong_reply (Printf.sprintf "%d: the reply is not one to this call" status)))
     | Ok r -> again n delay (detail r)
     | Error e -> again n delay e
   and again n delay why =
-    if Some n = tries then Unreachable why
+    if Some n = tries then Error (Unreachable ("the server cannot be reached: " ^ why))
     else (
       wait delay;
       go (n + 1) (min (2 * delay) 3000))
@@ -93,6 +93,7 @@ let call t ~id ~send ~wait ?(outbox = memory ()) ?tries (job, of_reply) =
   let body = envelope t id job in
   outbox.store (Net_outbox.push (outbox.load ()) (id, body));
   let reply_of id json = t.reply_to id.client id.seq json in
+  let own json = Option.bind (reply_of id json) of_reply in
   let deliver read body = deliver read ~send ~wait ?tries body in
   (* Unless another page of the browser took it out first *)
   let take_out id' =
@@ -101,26 +102,22 @@ let call t ~id ~send ~wait ?(outbox = memory ()) ?tries (job, of_reply) =
     | Some (i, _) when i = id' -> outbox.store (Net_outbox.pop q)
     | _ -> ()
   in
-  let unreachable why = Error ("the server cannot be reached: " ^ why) in
   let rec go () =
     match Net_outbox.oldest (outbox.load ()) with
     | Some (id', body') when id' = id -> (
-        match deliver (fun json -> Option.bind (reply_of id json) of_reply) body' with
-        | Answered reply ->
+        match deliver own body' with
+        | Error (Unreachable _) as e -> e
+        | reply ->
             take_out id;
-            reply
-        | Unreachable why -> unreachable why)
+            reply)
     | Some (id', body') -> (
         match deliver (reply_of id') body' with
-        | Answered _ ->
+        | Error (Unreachable why) -> Error (Unreachable why)
+        | _ ->
             take_out id';
-            go ()
-        | Unreachable why -> unreachable why)
+            go ())
     (* Another page of the browser got its reply *)
-    | None -> (
-        match deliver (fun json -> Option.bind (reply_of id json) of_reply) body with
-        | Answered reply -> reply
-        | Unreachable why -> unreachable why)
+    | None -> deliver own body
   in
   go ()
 

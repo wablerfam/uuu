@@ -188,13 +188,28 @@ let () =
   in
   let unreadable =
     check
-      (Result.is_error
-         (Uuu_net.call net ~id:{ client = "c1"; seq = 1 }
-            ~send:(fun _ ->
-              Ok { Uuu_net.status = 200; body = {|{"client":"c1","seq":1,"reply":"?"}|} })
-            ~wait:(fun _ -> failwith "sent again")
-            Spec.load))
-      "a reply the client cannot read is an error, not sent again"
+      (match
+         Uuu_net.call net ~id:{ client = "c1"; seq = 1 }
+           ~send:(fun _ ->
+             Ok { Uuu_net.status = 200; body = {|{"client":"c1","seq":1,"reply":"?"}|} })
+           ~wait:(fun _ -> failwith "sent again")
+           Spec.load
+       with
+      | Error (Wrong_reply _) -> true
+      | _ -> false)
+      "a reply the client cannot read is Wrong_reply, not sent again"
+  in
+  let refused =
+    check
+      (match
+         Uuu_net.call net ~id:{ client = "c1"; seq = 1 }
+           ~send:(fun _ -> Ok { Uuu_net.status = 409; body = "{}" })
+           ~wait:(fun _ -> failwith "sent again")
+           Spec.load
+       with
+      | Error (Refused _) -> true
+      | _ -> false)
+      "a 4xx is Refused, not sent again"
   in
   let gave_up =
     Guestbook_server.server := Spec.start [];
@@ -210,7 +225,8 @@ let () =
     let tries = !tried in
     down := false;
     check
-      (Result.is_error first && tries = 3
+      ((match first with Error (Unreachable _) -> true | _ -> false)
+      && tries = 3
       && call 2 Spec.load = Ok [ { Spec.no = 1; note = "late" } ])
       "with tries, a server that cannot be reached is an error, and the next call sends the \
        envelope first"
@@ -224,5 +240,5 @@ let () =
   in
   if
     QCheck_base_runner.run_tests [ test; by_hand_test ] > 0
-    || not (bad && examples && unreadable && gave_up && found)
+    || not (bad && examples && unreadable && refused && gave_up && found)
   then exit 1

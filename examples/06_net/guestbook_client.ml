@@ -4,10 +4,13 @@
 (* The envelopes of Rpc.v *)
 let net = Uuu_net.make ~ask:Spec.rpc_ask ~reply_to:Spec.rpc_reply_to
 
-type _ Effect.t += Call : (Spec.job, Spec.reply, 'a) Uuu_net.call -> ('a, string) result Effect.t
+type _ Effect.t +=
+  | Call : (Spec.job, Spec.reply, 'a) Uuu_net.call -> ('a, Uuu_net.error) result Effect.t
 
 let perform call : Spec.cmd =
-  match Effect.perform (Call call) with Ok notes -> Got notes | Error e -> Failed e
+  match Effect.perform (Call call) with
+  | Ok notes -> Got notes
+  | Error (Refused e | Wrong_reply e | Unreachable e) -> Failed e
 
 let guestbook_atom : (Spec.client, Spec.cmd, unit) Uuu.atom =
   Uuu.step_atom ~init:Spec.init ~step:Spec.step ~perform

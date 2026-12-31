@@ -50,6 +50,17 @@ type ('job, 'reply, 'a) call = 'job * ('reply -> 'a option)
 (** [Net.v]'s [call], extracted: a job, and what its reply says (for [Get_weather], the weather of a
     [Weather] reply) *)
 
+type error =
+  | Refused of string
+      (** a 4xx, with the problem's detail: the server did not do the job (it cannot read the
+          envelope, or it got a newer job of the client first: 409) *)
+  | Wrong_reply of string
+      (** a 2xx that is not the reply the call says (the server's API is not the client's): the job
+          may have been done *)
+  | Unreachable of string
+      (** given up after [tries]: the envelope stays in the outbox, sent first by the next call, so
+          the job may yet be done *)
+
 val call :
   ('job, 'reply) t ->
   id:id ->
@@ -58,16 +69,14 @@ val call :
   ?outbox:outbox ->
   ?tries:int ->
   ('job, 'reply, 'a) call ->
-  ('a, string) result
+  ('a, error) result
 (** [call t ~id ~send ~wait (job, of_reply)] puts the envelope of [job] last in [outbox] (in memory
     if not given), and sends the oldest envelope there with [send] until its reply comes back,
     waiting [wait ms] between (100 ms, doubling up to 3 s), then the next, until the reply to [job],
     which it gives as [of_reply] says: the browser of [Net.v]'s [in_order_go], taking what
-    [Net.reply_of] does. A 4xx is an [Error], with the problem's detail (the server cannot read the
-    envelope, or it got a newer job of the client first: 409), and so is a 2xx that [of_reply]
-    cannot read (the server's API is not the client's). Anything else is sent again, or with
-    [tries], up to [tries] times for each envelope and then an [Error]: the envelopes stay in
-    [outbox], sent first by the next call, so the job may still be done *)
+    [Net.reply_of] does. A 4xx is [Refused], and a 2xx that [of_reply] cannot read [Wrong_reply].
+    Anything else is sent again, or with [tries], up to [tries] times for each envelope and then
+    [Unreachable] *)
 
 (** {1 The server} *)
 
