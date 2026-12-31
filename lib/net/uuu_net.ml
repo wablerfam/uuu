@@ -59,17 +59,30 @@ let detail { status; body } =
       | _ -> string_of_int status)
   | _ | (exception Yojson.Json_error _) -> string_of_int status
 
-type outbox = { load : unit -> (id * string) list; store : (id * string) list -> unit }
+type error =
+  | Refused of string
+  | Wrong_reply of string
+  | Server_error of string
+  | Unreachable of string
 
+type outbox = {
+  load : unit -> (id * string) list;
+  store : (id * string) list -> unit;
+  drop : id * string -> error -> unit;
+}
+
+(* One call's: it has no envelopes before its own *)
 let memory () =
   let l = ref [] in
-  { load = (fun () -> !l); store = (fun q -> l := q) }
+  { load = (fun () -> !l); store = (fun q -> l := q); drop = (fun _ _ -> ()) }
 
-type error = Refused of string | Wrong_reply of string | Unreachable of string
+(* The server got the envelope, and failed on it: a 5xx but those of a gateway or of a server not yet up *)
+let failed status = status / 100 = 5 && not (List.mem status [ 502; 503; 504 ])
 
-(* Sends an envelope until the reply to it comes, read by read, or tries times *)
+(* Sends an envelope until the reply to it comes, read by read, or tries times. A failure of the server is sent again
+   up to 5 times *)
 let deliver read ~send ~wait ?tries body =
-  let rec go n delay =
+  let rec go n failures delay =
     match send body with
     | Ok r when r.status / 100 = 4 -> Error (Refused (detail r))
     | Ok { status; body } when status / 100 = 2 -> (
@@ -77,15 +90,18 @@ let deliver read ~send ~wait ?tries body =
         | Some reply -> Ok reply
         | None ->
             Error (Wrong_reply (Printf.sprintf "%d: the reply is not one to this call" status)))
-    | Ok r -> again n delay (detail r)
-    | Error e -> again n delay e
-  and again n delay why =
+    | Ok r when failed r.status ->
+        if failures + 1 = 5 then Error (Server_error (detail r))
+        else again n (failures + 1) delay (detail r)
+    | Ok r -> again n failures delay (detail r)
+    | Error e -> again n failures delay e
+  and again n failures delay why =
     if Some n = tries then Error (Unreachable ("the server cannot be reached: " ^ why))
     else (
       wait delay;
-      go (n + 1) (min (2 * delay) 3000))
+      go (n + 1) failures (min (2 * delay) 3000))
   in
-  go 1 100
+  go 1 0 100
 
 type ('job, 'reply, 'a) call = 'job * ('reply -> 'a option)
 
@@ -105,8 +121,12 @@ let flush t ~send ~wait ~outbox ?tries mine =
     | Some (id', body') -> (
         match deliver (fun json -> t.reply_to id'.client id'.seq json) ~send ~wait ?tries body' with
         | Error (Unreachable why) -> `Unreachable why
-        | _ ->
+        | Ok _ ->
             take_out id';
+            go ()
+        | Error e ->
+            take_out id';
+            outbox.drop (id', body') e;
             go ())
     | None -> `Empty
   in

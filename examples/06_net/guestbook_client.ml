@@ -12,7 +12,7 @@ type _ Effect.t +=
 let perform call : Spec.cmd =
   match Effect.perform (Call call) with
   | Ok notes -> Got notes
-  | Error (Refused e | Wrong_reply e | Unreachable e) -> Failed e
+  | Error (Refused e | Wrong_reply e | Server_error e | Unreachable e) -> Failed e
 
 let guestbook_atom : (Spec.client, Spec.cmd, unit) Uuu.atom =
   Uuu.step_atom ~init:Spec.init ~step:Spec.step ~perform

@@ -42,17 +42,6 @@ val envelope : ('job, _) t -> id -> 'job -> string
 
 type response = { status : int; body : string }
 
-type outbox = {
-  load : unit -> (id * string) list;  (** the envelopes not yet answered, oldest first *)
-  store : (id * string) list -> unit;
-}
-(** Where the client keeps the envelopes it has not got a reply to, so a client that starts again (a
-    reload) sends them again with the same IDs: done at most once all the same *)
-
-type ('job, 'reply, 'a) call = 'job * ('reply -> 'a option)
-(** [Net.v]'s [call], extracted: a job, and what its reply says (for [Get_weather], the weather of a
-    [Weather] reply) *)
-
 type error =
   | Refused of string
       (** a 4xx, with the problem's detail: the server did not do the job (it cannot read the
@@ -60,9 +49,28 @@ type error =
   | Wrong_reply of string
       (** a 2xx that is not the reply the call says (the server's API is not the client's): the job
           may have been done *)
+  | Server_error of string
+      (** a 5xx but 502, 503 and 504, 5 times: the server got the envelope and failed on it, so it
+          is taken out of the outbox (it would stop the ones after it); the job may have been done
+      *)
   | Unreachable of string
       (** given up after [tries]: the envelope stays in the outbox, sent first by the next call, so
           the job may yet be done *)
+
+type outbox = {
+  load : unit -> (id * string) list;  (** the envelopes not yet answered, oldest first *)
+  store : (id * string) list -> unit;
+  drop : id * string -> error -> unit;
+      (** an envelope of a call before (from a page closed) taken out without its reply, and why:
+          its call is gone, so the app can learn of it only here (as after a new version of the API,
+          whose server refuses the envelopes of the old one) *)
+}
+(** Where the client keeps the envelopes it has not got a reply to, so a client that starts again (a
+    reload) sends them again with the same IDs: done at most once all the same *)
+
+type ('job, 'reply, 'a) call = 'job * ('reply -> 'a option)
+(** [Net.v]'s [call], extracted: a job, and what its reply says (for [Get_weather], the weather of a
+    [Weather] reply) *)
 
 val call :
   ('job, 'reply) t ->
@@ -79,9 +87,10 @@ val call :
     [outbox] (in memory if not given), and sends the oldest envelope there with [send] until its
     reply comes back, waiting [wait ms] between (100 ms, doubling up to 3 s), then the next, until
     the reply to [job], which it gives as [of_reply] says: the browser of [Net.v]'s [in_order_go],
-    taking what [Net.reply_of] does. A 4xx is [Refused], and a 2xx that [of_reply] cannot read
-    [Wrong_reply]. Anything else is sent again, or with [tries], up to [tries] times for each
-    envelope and then [Unreachable] *)
+    taking what [Net.reply_of] does. A 4xx is [Refused], a 2xx that [of_reply] cannot read
+    [Wrong_reply], and a 5xx but 502, 503 and 504, sent again up to 5 times, [Server_error]: each
+    takes the envelope out, as the server got it. Anything else (no response, 502, 503, 504) is sent
+    again, or with [tries], up to [tries] times for each envelope and then [Unreachable] *)
 
 (** {1 The server} *)
 

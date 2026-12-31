@@ -24,9 +24,13 @@ let others =
     else None
 
 (* An outbox in memory, kept across the clients *)
-let memory_outbox () =
+let memory_outbox ?(dropped = ref []) () =
   let l = ref [] in
-  { Uuu_net.load = (fun () -> !l); store = (fun q -> l := q) }
+  {
+    Uuu_net.load = (fun () -> !l);
+    store = (fun q -> l := q);
+    drop = (fun e why -> dropped := !dropped @ [ (e, why) ]);
+  }
 
 (* A server written by hand, as one in another language or over a database would be, with JSON of its own. With bug, it
    serves again an envelope older than its client's last *)
@@ -227,6 +231,37 @@ let () =
       "with tries, a server that cannot be reached is an error, and the next call sends the \
        envelope first"
   in
+  (* The server fails on the first post every time: it is taken out after 5 tries, so the next goes on *)
+  let failing =
+    Guestbook_server.server := Spec.start [];
+    let outbox = memory_outbox () in
+    let send body =
+      if body = Uuu_net.envelope net { client = "c3"; seq = 1 } (Send "bad") then
+        Ok { Uuu_net.status = 500; body = "{}" }
+      else Ok (Guestbook_server.handle body)
+    in
+    let call seq c = Uuu_net.call net ~id:{ client = "c3"; seq } ~send ~wait:ignore ~outbox c in
+    check
+      ((match call 1 (Spec.post "bad") with Error (Server_error _) -> true | _ -> false)
+      && outbox.load () = []
+      && call 2 (Spec.post "good") = Ok [ { Spec.no = 1; note = "good" } ])
+      "a server failing on an envelope 5 times is a Server_error, and it is taken out"
+  in
+  (* An envelope a closed page left, which the server (of a new API) refuses: taken out, and told of *)
+  let told =
+    Guestbook_server.server := Spec.start [];
+    let dropped = ref [] in
+    let outbox = memory_outbox ~dropped () in
+    let old = {|{"client":"c4","seq":1,"job":{"Post":"old"}}|} in
+    outbox.store [ ({ client = "c4"; seq = 1 }, old) ];
+    check
+      (Uuu_net.call net ~id:{ client = "c5"; seq = 1 }
+         ~send:(fun b -> Ok (Guestbook_server.handle b))
+         ~wait:ignore ~outbox (Spec.post "new")
+       = Ok [ { Spec.no = 1; note = "new" } ]
+      && match !dropped with [ ((_, e), Uuu_net.Refused _) ] -> e = old | _ -> false)
+      "an envelope of a closed page the server refuses is taken out, and dropped is told"
+  in
   let found =
     check
       (List.exists
@@ -236,5 +271,5 @@ let () =
   in
   if
     QCheck_base_runner.run_tests [ test; by_hand_test ] > 0
-    || not (bad && examples && unreadable && refused && gave_up && found)
+    || not (bad && examples && unreadable && refused && gave_up && failing && told && found)
   then exit 1

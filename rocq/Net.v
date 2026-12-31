@@ -30,6 +30,9 @@
      in localStorage without a lock, and other browsers are left out (each would be one more client, in order of its
      own, but that is not proved).
    - The server keeps the last reply of each client forever: one more for each page opened.
+   - A 4xx, or a 5xx but 502, 503 and 504, comes from the server: it got the envelope, so the client takes it out of
+     the outbox (Reply), as with a reply. An envelope of a page closed taken out so (as when a new version of the API
+     refuses those of the old) is told to the app (uuu.net's outbox drop), but its job is not done.
    - A client waits as long as the server cannot be reached, sending again every 3 s at most, or gives up after as
      many tries as it is told: its envelopes stay in the outbox, sent first by its next call, so a job it gave up on
      may still be done. *)
@@ -227,8 +230,9 @@ Context {C J : Type} (same : C -> C -> bool) (same_eq : forall a b, same a b = t
    delivered, any number of times), and what the server got, in order *)
 Record world := { outbox : list (C * nat * J); me : C; seq : nat; wire : list (C * nat * J); delivered : list (C * nat * J) }.
 
-(* The app asks a job, the page sends the oldest envelope, the network delivers something sent, the reply to the
-   oldest comes back (or the server's 409), or the page is closed and a new one opened with a new name *)
+(* The app asks a job, the page sends the oldest envelope, the network delivers something sent, the answer to the
+   oldest comes back (its reply, the server's 409 or another 4xx, or the server's failure), or the page is closed and a
+   new one opened with a new name *)
 Inductive event := Ask (j : J) | Send | Deliver (i : nat) | Reply | Reload (c : C).
 
 Definition add (k : list (C * nat)) (e : C * nat * J) := let '(c, n, _) := e in if seen same c n k then k else (c, n) :: k.
