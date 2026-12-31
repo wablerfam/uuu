@@ -1,0 +1,37 @@
+; uuu.net: JSON as text for rocq/Net.v, the client's call, the server's answer and a simulated network, for the browser
+; and a native server (Pstring is for the text literals Rocq extracts, Net_outbox is Net.v's outbox, extracted).
+; uuu.net.fetch: the client's call by fetch
+
+(rule
+ (enabled_if %{bin-available:rocq})
+ (action
+  (copy ../../rocq/Net.v Net.v)))
+
+(rule
+ (targets Net.vo Net.glob)
+ (deps Net.v)
+ (enabled_if %{bin-available:rocq})
+ (action
+  (run rocq compile -q %{deps})))
+
+(rule
+ (targets net_outbox.ml net_outbox.mli)
+ (deps Net_outbox.v Net.vo)
+ (mode promote)
+ (enabled_if %{bin-available:rocq})
+ (action
+  (run rocq compile -q -w -extraction-default-directory Net_outbox.v)))
+
+(library
+ (name uuu_net)
+ (public_name uuu.net)
+ (modules uuu_net pstring net_outbox)
+ (wrapped false)
+ (libraries yojson))
+
+(library
+ (name uuu_net_fetch)
+ (public_name uuu.net.fetch)
+ (modules uuu_net_fetch)
+ (modes byte)
+ (libraries brr eio eio_brr yojson uuu.net))

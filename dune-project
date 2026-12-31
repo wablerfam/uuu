@@ -27,6 +27,7 @@
   js_of_ocaml-compiler
   (ocaml
    (>= 5.5))
+  yojson
   (cohttp-eio :with-dev-setup)
   (qcheck-stm
    (and

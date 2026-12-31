@@ -1,0 +1,72 @@
+; make build checks the proofs in Spec.v and extracts spec.ml, which both the client and the server run.
+; Rpc.v (the API) requires uuu's Net.v (an app copies it with %{lib:uuu:rocq/Net.v}; here it is in the repository), and
+; Spec.v (the client) requires Rpc.v
+
+(rule
+ (copy ../../rocq/Net.v Net.v))
+
+(rule
+ (targets Net.vo Net.glob)
+ (deps Net.v)
+ (action
+  (run rocq compile -q %{deps})))
+
+(rule
+ (targets Rpc.vo Rpc.glob)
+ (deps Rpc.v Net.vo)
+ (action
+  (run rocq compile -q Rpc.v)))
+
+(rule
+ (targets spec.ml spec.mli)
+ (deps Spec.v Net.vo Rpc.vo)
+ (action
+  (run rocq compile -q -w -extraction-default-directory Spec.v)))
+
+; The extracted specification (generated code, so its warnings are off). For the browser and the server
+
+(library
+ (name guestbook_spec)
+ (modules spec)
+ (wrapped false)
+ (flags
+  (:standard -w -a))
+ (libraries uuu.net))
+
+; The server's answer to POST /06_net/api (examples/serve.ml routes it here)
+
+(library
+ (name guestbook_server)
+ (modules guestbook_server)
+ (libraries uuu.net guestbook_spec))
+
+; The client's atom (checked by test/ over a simulated network)
+
+(library
+ (name guestbook_client)
+ (modules guestbook_client)
+ (modes byte)
+ (libraries uuu uuu.net guestbook_spec))
+
+(executable
+ (name main)
+ (modules main)
+ (modes js)
+ (js_of_ocaml
+  (flags
+   (:standard --effects=cps)))
+ (libraries
+  brr
+  eio
+  eio_brr
+  uuu
+  uuu.net.fetch
+  guestbook_spec
+  guestbook_client))
+
+; Copy index.html to _build too, so it can be served
+
+(rule
+ (alias default)
+ (deps index.html main.bc.js)
+ (action (progn)))

@@ -15,6 +15,7 @@ depends: [
   "eio_js_backend"
   "js_of_ocaml-compiler"
   "ocaml" {>= "5.5"}
+  "yojson"
   "cohttp-eio" {with-dev-setup}
   "qcheck-stm" {with-dev-setup & >= "0.10"}
   "eio_main" {with-dev-setup}

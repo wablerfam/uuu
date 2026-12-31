@@ -1,15 +1,24 @@
-; uuu's screen rules for specifications proved in Rocq. Installed with uuu (lib/uuu/rocq/Uuu.v), so an app copies it next
-; to its Spec.v with %{lib:uuu:rocq/Uuu.v} and compiles both. make build checks it when rocq is there
+; For specifications proved in Rocq: uuu's screen rules (Uuu.v), and a client and a server over a network that loses and
+; repeats messages (Net.v). Installed with uuu (lib/uuu/rocq/Uuu.v), so an app copies them next to its Spec.v with
+; %{lib:uuu:rocq/Uuu.v} and compiles them. make build checks them when rocq is there
 
 (install
  (section lib)
  (package uuu)
  (files
-  (Uuu.v as rocq/Uuu.v)))
+  (Uuu.v as rocq/Uuu.v)
+  (Net.v as rocq/Net.v)))
 
 (rule
  (targets Uuu.vo Uuu.glob)
  (deps Uuu.v)
+ (enabled_if %{bin-available:rocq})
+ (action
+  (run rocq compile -q %{deps})))
+
+(rule
+ (targets Net.vo Net.glob)
+ (deps Net.v)
  (enabled_if %{bin-available:rocq})
  (action
   (run rocq compile -q %{deps})))
