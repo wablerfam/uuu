@@ -1,7 +1,8 @@
 type json =
   | Null
   | Bool of bool
-  | Num of int
+  | Int of int
+  | Float of float
   | Text of string
   | List of json list
   | Object of (string * json) list
@@ -9,7 +10,8 @@ type json =
 let rec to_yojson = function
   | Null -> `Null
   | Bool b -> `Bool b
-  | Num n -> `Int n
+  | Int n -> `Int n
+  | Float f -> `Float f
   | Text s -> `String s
   | List l -> `List (List.map to_yojson l)
   | Object fields -> `Assoc (List.map (fun (k, v) -> (k, to_yojson v)) fields)
@@ -19,7 +21,8 @@ exception Not_json
 let rec of_yojson = function
   | `Null -> Null
   | `Bool b -> Bool b
-  | `Int n when n >= 0 -> Num n
+  | `Int n -> Int n
+  | `Float f -> Float f
   | `String s -> Text s
   | `List l -> List (List.map of_yojson l)
   | `Assoc fields -> Object (List.map (fun (k, v) -> (k, of_yojson v)) fields)

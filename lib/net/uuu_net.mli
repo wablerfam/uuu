@@ -11,7 +11,8 @@
 type json =
   | Null
   | Bool of bool
-  | Num of int  (** never negative: it is a natural number in Rocq *)
+  | Int of int  (** Rocq's [Z] *)
+  | Float of float  (** Rocq's primitive float, written with a fraction ([12.0]) *)
   | Text of string
   | List of json list
   | Object of (string * json) list  (** [Net.v]'s [json], extracted *)
@@ -19,7 +20,7 @@ type json =
 val to_string : json -> string
 
 val of_string : string -> json option
-(** None for what is not JSON, and for a number that is not a natural number (Rocq's [nat]) *)
+(** None for what is not JSON, and for an integer too large for an OCaml int *)
 
 (** {1 The client} *)
 

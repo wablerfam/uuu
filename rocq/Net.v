@@ -31,7 +31,8 @@
 
 From Corelib Require Import Extraction.
 From Corelib Require ListDef PrimString.
-From Stdlib Require Import Arith Bool Lia.
+From Corelib Require PrimFloat.
+From Stdlib Require Import Arith Bool ZArith Lia ExtrOcamlZInt.
 From Stdlib Require PString List.
 Import (notations) PrimString.
 Local Open Scope list_scope.
@@ -389,11 +390,12 @@ Proof. intros C S J R same E Rf serve s c es ds; apply each_once; [exact E | app
 
 Unset Elimination Schemes.
 
-(* A number is a natural number, so what the proofs count with cannot be negative *)
+(* A number is an integer, or one with a fraction (a float) *)
 Inductive json :=
   | Null
   | Bool (b : bool)
-  | Num (n : nat)
+  | Int (z : Z)
+  | Float (f : PrimFloat.float)
   | Text (s : PrimString.string)
   | List (l : list json)
   | Object (fields : list (PrimString.string * json)).
@@ -408,7 +410,16 @@ Local Open Scope pstring_scope.
 Definition text : schema PrimString.string :=
   {| write := Text; read := fun v => match v with Text s => Some s | _ => None end |}.
 
-Definition number : schema nat := {| write := Num; read := fun v => match v with Num n => Some n | _ => None end |}.
+Definition integer : schema Z := {| write := Int; read := fun v => match v with Int z => Some z | _ => None end |}.
+
+(* A natural number is an integer that is not negative *)
+Definition number : schema nat :=
+  {| write := fun n => Int (Z.of_nat n);
+     read := fun v => match v with Int z => if Z.leb 0 z then Some (Z.to_nat z) else None | _ => None end |}.
+
+(* A float is written with a fraction (12.0), and only that is read as one *)
+Definition decimal : schema PrimFloat.float :=
+  {| write := Float; read := fun v => match v with Float f => Some f | _ => None end |}.
 
 Fixpoint read_all {X} (s : schema X) (l : list json) : option (list X) :=
   match l with
@@ -471,7 +482,9 @@ Definition map_schema {X Y} (s : schema X) (into : X -> Y) (back : Y -> X) : sch
 (* The schema of a type, found by its type. An app derives those of its types with derive_json (at the end) *)
 Class Json (X : Type) := json_schema : schema X.
 #[export] Instance text_json : Json PrimString.string := text.
+#[export] Instance integer_json : Json Z := integer.
 #[export] Instance number_json : Json nat := number.
+#[export] Instance decimal_json : Json PrimFloat.float := decimal.
 #[export] Instance list_json {X} `{Json X} : Json (list X) := list_of json_schema.
 
 (* ===== envelopes as JSON ===== *)
@@ -492,7 +505,16 @@ Class Roundtrip X `{Json X} : Prop := roundtrip : forall x, read json_schema (wr
 #[export] Instance text_roundtrip : Roundtrip PrimString.string.
 Proof. intros x; reflexivity. Qed.
 
+#[export] Instance integer_roundtrip : Roundtrip Z.
+Proof. intros x; reflexivity. Qed.
+
 #[export] Instance number_roundtrip : Roundtrip nat.
+Proof.
+  intros n; cbn; replace (Z.leb 0 (Z.of_nat n)) with true by (symmetry; apply Z.leb_le; lia).
+  rewrite Nat2Z.id; reflexivity.
+Qed.
+
+#[export] Instance decimal_roundtrip : Roundtrip PrimFloat.float.
 Proof. intros x; reflexivity. Qed.
 
 #[export] Instance list_roundtrip {X} `{Roundtrip X} : Roundtrip (list X).
@@ -506,9 +528,9 @@ Section Json.
 Context {S J R : Type} (serve : S -> J -> S * R) `{Json J} `{Json R}.
 
 Definition envelope : schema (PrimString.string * (nat * J)) :=
-  record (field "client" text (field "seq" number (last_field "job" (@json_schema J _)))).
+  record (field "client" text (field "seq" (@json_schema nat _) (last_field "job" (@json_schema J _)))).
 Definition replied : schema (PrimString.string * (nat * R)) :=
-  record (field "client" text (field "seq" number (last_field "reply" (@json_schema R _)))).
+  record (field "client" text (field "seq" (@json_schema nat _) (last_field "reply" (@json_schema R _)))).
 
 (* The client: the envelope of its n-th job, and the reply to it *)
 Definition ask (c : PrimString.string) (n : nat) (j : J) : json := write envelope (c, (n, j)).
@@ -534,7 +556,7 @@ Definition answer (sv : server) (v : json) : server * answered :=
 (* What the client sends, the server reads, and the reply it gives, the client reads, as the schemas read back what
    they write *)
 Theorem read_ask : forall {_ : Roundtrip J} c n j, read envelope (ask c n j) = Some (c, (n, j)).
-Proof. intros RJ c n j; cbn -[json_schema]; rewrite roundtrip; reflexivity. Qed.
+Proof. intros RJ c n j; cbn -[json_schema]; rewrite !roundtrip; reflexivity. Qed.
 
 Theorem answer_ask : forall {_ : Roundtrip J} sv c n j,
   answer sv (ask c n j) =
@@ -543,7 +565,7 @@ Theorem answer_ask : forall {_ : Roundtrip J} sv c n j,
 Proof. intros RJ sv c n j; unfold answer; rewrite read_ask; reflexivity. Qed.
 
 Theorem reply_to_replied : forall {_ : Roundtrip R} c n r, reply_to c n (write replied (c, (n, r))) = Some r.
-Proof. intros RR c n r; unfold reply_to; cbn -[json_schema]; rewrite roundtrip, eqb_refl, Nat.eqb_refl; reflexivity. Qed.
+Proof. intros RR c n r; unfold reply_to; cbn -[json_schema]; rewrite !roundtrip, eqb_refl, Nat.eqb_refl; reflexivity. Qed.
 
 (* What answer does with what is delivered is what run does with the envelopes in it: Net.once holds of it *)
 Fixpoint answer_all (sv : server) (vs : list json) : server :=
@@ -582,13 +604,15 @@ Qed.
 
 End Json.
 
-(* Extracted, a number is an OCaml int, text a string, and json uuu.net's *)
+(* Extracted, a number is an OCaml int (Z too, by ExtrOcamlZInt), a float an OCaml float, text a string, and json
+   uuu.net's *)
 Extract Inductive nat => int [ "0" "Stdlib.Int.succ" ] "(fun fO fS n -> if n = 0 then fO () else fS (n - 1))".
 Extract Constant PrimString.string => "Stdlib.String.t".
+Extract Constant PrimFloat.float => "Stdlib.Float.t".
 Extract Inlined Constant PrimString.eqb => "Stdlib.String.equal".
 Extract Inductive answered => "Uuu_net.answered" [ "Uuu_net.Replied" "Uuu_net.Outdated" "Uuu_net.Unreadable" ].
 Extract Inductive json =>
-  "Uuu_net.json" [ "Uuu_net.Null" "Uuu_net.Bool" "Uuu_net.Num" "Uuu_net.Text" "Uuu_net.List" "Uuu_net.Object" ].
+  "Uuu_net.json" [ "Uuu_net.Null" "Uuu_net.Bool" "Uuu_net.Int" "Uuu_net.Float" "Uuu_net.Text" "Uuu_net.List" "Uuu_net.Object" ].
 
 (* ===== deriving schemas =====
    derive_json makes the schema of an app's type from its definition: a type with one constructor is an object of its
