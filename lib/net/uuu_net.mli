@@ -50,9 +50,9 @@ type error =
       (** a 2xx that is not the reply the call says (the server's API is not the client's): the job
           may have been done *)
   | Server_error of string
-      (** a 5xx but 502, 503 and 504, 5 times: the server got the envelope and failed on it, so it
-          is taken out of the outbox (it would stop the ones after it); the job may have been done
-      *)
+      (** a 5xx but 502, 503 and 504, 5 times: the server failed on the envelope, so it is taken out
+          of the outbox (it would stop the ones after it); the job may have been done, or (an
+          envelope a closed page left) be done later, after newer ones ([Net.v]) *)
   | Unreachable of string
       (** given up after [tries]: the envelope stays in the outbox, sent first by the next call, so
           the job may yet be done *)
@@ -89,8 +89,8 @@ val call :
     the reply to [job], which it gives as [of_reply] says: the browser of [Net.v]'s [in_order_go],
     taking what [Net.reply_of] does. A 4xx is [Refused], a 2xx that [of_reply] cannot read
     [Wrong_reply], and a 5xx but 502, 503 and 504, sent again up to 5 times, [Server_error]: each
-    takes the envelope out, as the server got it. Anything else (no response, 502, 503, 504) is sent
-    again, or with [tries], up to [tries] times for each envelope and then [Unreachable] *)
+    takes the envelope out. Anything else (no response, 502, 503, 504) is sent again, or with
+    [tries], up to [tries] times for each envelope and then [Unreachable] *)
 
 (** {1 The server} *)
 
@@ -114,6 +114,7 @@ module Sim : sig
     | Lost of string  (** a request lost on the way *)
     | Reply_lost of string  (** the server got it, but the reply was lost *)
     | Crashed of string  (** the client stopped while sending it *)
+    | Failed of string  (** the server answered it 500, having done it (after [Delivered]) or not *)
 
   exception Crash
 
@@ -123,12 +124,14 @@ module Sim : sig
     seed:int ->
     ?others:(Random.State.t -> string option) ->
     ?crash:bool ->
+    ?fail:bool ->
     (string -> response) ->
     net
   (** A network to the server [answer], deciding by [seed] what it loses and delivers again. Before
       each request it may deliver copies of earlier ones (from this client or others) and requests
       of other clients ([others]). With [crash], a request may raise [Crash] before or after the
-      server got it: the client stops there, as when its page is closed *)
+      server got it: the client stops there, as when its page is closed. With [fail], the server
+      fails on some requests (one in 8) every time they come, answering 500 *)
 
   val send : net -> string -> (response, string) result
   val trace : net -> event list

@@ -30,9 +30,14 @@
      in localStorage without a lock, and other browsers are left out (each would be one more client, in order of its
      own, but that is not proved).
    - The server keeps the last reply of each client forever: one more for each page opened.
-   - A 4xx, or a 5xx but 502, 503 and 504, comes from the server: it got the envelope, so the client takes it out of
-     the outbox (Reply), as with a reply. An envelope of a page closed taken out so (as when a new version of the API
-     refuses those of the old) is told to the app (uuu.net's outbox drop), but its job is not done.
+   - A 4xx comes from the server, having received the envelope: the client takes it out of the outbox (Reply), as with
+     a reply. An envelope of a page closed taken out so (as when a new version of the API refuses those of the old) is
+     told to the app (uuu.net's outbox drop), but its job is not done.
+   - A 5xx but 502, 503 and 504, 5 times, the client takes as the server's failure on the envelope and takes it out
+     too, so it does not stop the ones after it. If the server failed before receiving it, a copy coming later, after
+     newer ones, is not in order, and of what the server gets only once holds, not each_once (uuu.net's tests check
+     once then): the copy is not served (409) when its page went on, but may be when its page was closed, after the
+     newer jobs of the next pages.
    - A client waits as long as the server cannot be reached, sending again every 3 s at most, or gives up after as
      many tries as it is told: its envelopes stay in the outbox, sent first by its next call, so a job it gave up on
      may still be done. *)
