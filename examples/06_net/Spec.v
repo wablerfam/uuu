@@ -44,4 +44,4 @@ Theorem posted_shown : forall s n sv c k,
   end.
 Proof. intros [ns f [|]] n sv c k H N; [discriminate |]; rewrite receive_first by exact N; reflexivity. Qed.
 
-Extraction "spec.ml" load post sent init can_post step start rpc_ask rpc_reply_to rpc_query rpc_queried rpc_answer rpc_envelopes firsts in_order numbered.
+Extraction "spec.ml" load post sent init can_post step start rpc_ask rpc_reply_to rpc_query rpc_queried rpc_answer rpc_envelopes firsts fresh in_order numbered.

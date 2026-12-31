@@ -190,7 +190,12 @@ let agree a b =
 (* ===== a simulated network ===== *)
 
 module Sim = struct
-  type event = Delivered of string | Lost of string | Reply_lost of string | Crashed of string
+  type event =
+    | Delivered of string
+    | Lost of string
+    | Reply_lost of string
+    | Crashed of string
+    | Failed of string
 
   exception Crash
 
@@ -198,13 +203,24 @@ module Sim = struct
     rng : Random.State.t;
     others : Random.State.t -> string option;
     crash : bool;
+    fail : bool;
     answer : string -> response;
     mutable sent : string list;
+    mutable failing : string list;
     mutable trace : event list;
   }
 
-  let make ~seed ?(others = fun _ -> None) ?(crash = false) answer =
-    { rng = Random.State.make [| seed |]; others; crash; answer; sent = []; trace = [] }
+  let make ~seed ?(others = fun _ -> None) ?(crash = false) ?(fail = false) answer =
+    {
+      rng = Random.State.make [| seed |];
+      others;
+      crash;
+      fail;
+      answer;
+      sent = [];
+      failing = [];
+      trace = [];
+    }
 
   let deliver net body =
     net.trace <- Delivered body :: net.trace;
@@ -217,7 +233,17 @@ module Sim = struct
       net.trace <- Crashed body :: net.trace;
       raise Crash)
 
+  (* The server fails on a request it always fails on, having done it or not *)
+  let respond net body =
+    if List.mem body net.failing then (
+      if Random.State.bool net.rng then ignore (deliver net body);
+      net.trace <- Failed body :: net.trace;
+      { status = 500; body = "{}" })
+    else deliver net body
+
   let send net body =
+    if net.fail && (not (List.mem body net.sent)) && one_in net 8 then
+      net.failing <- body :: net.failing;
     net.sent <- body :: net.sent;
     for _ = 1 to Random.State.int net.rng 3 do
       if one_in net 2 then
@@ -234,7 +260,7 @@ module Sim = struct
       net.trace <- Lost body :: net.trace;
       Error "lost")
     else
-      let response = deliver net body in
+      let response = respond net body in
       crash net body;
       if one_in net 4 then (
         net.trace <- Reply_lost body :: net.trace;

@@ -11,6 +11,14 @@ open Guestbook_client
 let rec prefix a b =
   match (a, b) with [], _ -> true | x :: a, y :: b -> x = y && prefix a b | _ :: _, [] -> false
 
+(* Each in a is in b, as many times at most *)
+let within a b =
+  let count x l = List.length (List.filter (( = ) x) l) in
+  List.for_all (fun x -> count x a <= count x b) a
+
+(* How often a server failing on an envelope took it out, over all the runs *)
+let server_errors = ref 0
+
 (* Another client posts a note *)
 let others =
   let n = ref 0 in
@@ -73,7 +81,7 @@ let by_hand ?(bug = false) () =
     | _ | (exception Yojson.Json_error _) -> respond 400 "{}"
 
 (* Over the network to the server (Guestbook_server's, or one by hand checked against it) *)
-let run ?by_hand seed posts =
+let run ?by_hand ?(fail = false) seed posts =
   Guestbook_server.server := Spec.start [];
   let agreed = ref true in
   let answer =
@@ -85,7 +93,9 @@ let run ?by_hand seed posts =
           if not (Uuu_net.agree (Guestbook_server.handle body) response) then agreed := false;
           response
   in
-  let sim = Uuu_net.Sim.make ~seed ~others ~crash:true answer in
+  let sim = Uuu_net.Sim.make ~seed ~others ~crash:true ~fail answer in
+  (* The notes whose post got its reply *)
+  let replied = ref [] in
   let outbox = memory_outbox () in
   let clients = ref 0 in
   (* A client: it posts notes until it stops, and returns the ones left and its state *)
@@ -102,7 +112,12 @@ let run ?by_hand seed posts =
             Uuu_net.call net ~id:{ client = name; seq = !seq } ~send:(Uuu_net.Sim.send sim)
               ~wait:ignore ~outbox call
           with
-          | result -> Effect.Deep.continue k result
+          | result ->
+              (match (fst call, result) with
+              | Send n, Ok _ -> replied := !replied @ [ n ]
+              | _, Error (Server_error _) -> incr server_errors
+              | _ -> ());
+              Effect.Deep.continue k result
           (* The page is gone: nothing after the job runs *)
           | exception Uuu_net.Sim.Crash -> crashed := true)
     in
@@ -133,14 +148,22 @@ let run ?by_hand seed posts =
       (Uuu_net.Sim.trace sim)
   in
   let store = !Guestbook_server.server.state and envelopes = Spec.rpc_envelopes delivered in
-  (* Rpc.posted_once, of the real server *)
+  (* Net.once of the real server. Rpc.posted_once too, unless the server failed on some: one taken out without being
+     served, and coming later after newer ones, is not in order, and not served *)
   !agreed
-  && Spec.in_order String.equal [] envelopes
-  && store = Spec.numbered 0 (Spec.sent (Spec.firsts String.equal [] envelopes))
-  && List.filter
-       (fun n -> not (String.starts_with ~prefix:"other" n))
-       (List.map (fun (e : Spec.entry) -> e.note) store)
-     = posts
+  && store = Spec.numbered 0 (Spec.sent (Spec.fresh String.equal [] envelopes))
+  && (fail
+     || Spec.in_order String.equal [] envelopes
+        && store = Spec.numbered 0 (Spec.sent (Spec.firsts String.equal [] envelopes)))
+  &&
+  let own =
+    List.filter
+      (fun n -> not (String.starts_with ~prefix:"other" n))
+      (List.map (fun (e : Spec.entry) -> e.note) store)
+  in
+  (* When the server fails on some, those may be done or not, even later than newer ones (one a closed page left), but
+     none twice, and each replied to is done *)
+  (if fail then within own posts && within !replied own else own = posts)
   && (not last.busy) && prefix last.notes store
 
 let posts =
@@ -151,6 +174,12 @@ let test =
   QCheck.Test.make ~count:300
     ~name:"06_net: over a faulty network, what Rpc.v and Spec.v prove holds" posts
     (fun (seed, posts) -> run seed posts)
+
+let failing_test =
+  QCheck.Test.make ~count:300
+    ~name:
+      "06_net: with a server failing on some envelopes, each note is kept once at most, in order"
+    posts (fun (seed, posts) -> run ~fail:true seed posts)
 
 let by_hand_test =
   QCheck.Test.make ~count:300 ~name:"06_net: a server written by hand answers as Rpc.v's" posts
@@ -270,6 +299,9 @@ let () =
       "checked against Rpc.v, a server by hand that serves an old envelope again is found"
   in
   if
-    QCheck_base_runner.run_tests [ test; by_hand_test ] > 0
+    QCheck_base_runner.run_tests [ test; failing_test; by_hand_test ] > 0
+    || (not
+          (check (!server_errors > 0)
+             (Printf.sprintf "the server's failures took envelopes out (%d times)" !server_errors)))
     || not (bad && examples && unreadable && refused && gave_up && failing && told && found)
   then exit 1
