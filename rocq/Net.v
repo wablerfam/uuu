@@ -618,6 +618,7 @@ Extract Inductive json =>
    derive_json makes the schema of an app's type from its definition: a type with one constructor is an object of its
    arguments ({"id": ..., "email": ...}, by their names), and one with more is a variant: a constructor without
    arguments is its name ("Load"), one with arguments an object of its name and its arguments ({"Send": {"note": ...}}).
+   A single argument without a name (Account : account -> reply) is written as itself ({"Account": {"id": ...}}).
    The schema of each argument is found by its type (Json). Use it as
      #[export] Instance job_json : Json job := ltac:(derive_json). *)
 
@@ -629,11 +630,7 @@ Ltac2 text_of (s : string) : constr :=
 (* The names and types of a constructor's arguments *)
 Ltac2 rec arguments (t : constr) :=
   match Constr.Unsafe.kind t with
-  | Constr.Unsafe.Prod b body =>
-      match Constr.Binder.name b with
-      | Some n => (Ident.to_string n, Constr.Binder.type b) :: arguments body
-      | None => Control.throw (Invalid_argument (Some (Message.of_string "derive_json: name the arguments")))
-      end
+  | Constr.Unsafe.Prod b body => (Option.map Ident.to_string (Constr.Binder.name b), Constr.Binder.type b) :: arguments body
   | _ => []
   end.
 
@@ -642,6 +639,19 @@ Ltac2 rec fields_of (l : (string * constr) list) :=
   | [] => Control.throw (Invalid_argument None)
   | [(n, ty)] => let n := text_of n in constr:(@last_field $ty $n (@json_schema $ty _))
   | (n, ty) :: l => let n := text_of n in let rest := fields_of l in constr:(field $n (@json_schema $ty _) $rest)
+  end.
+
+(* What a constructor's arguments are written as: one without a name as itself, and named ones as an object *)
+Ltac2 payload (a : (string option * constr) list) : constr :=
+  match a with
+  | [(None, ty)] => constr:(@json_schema $ty _)
+  | _ =>
+      let named (n, ty) :=
+        match n with
+        | Some n => (n, ty)
+        | None => Control.throw (Invalid_argument (Some (Message.of_string "derive_json: name the arguments")))
+        end in
+      let f := fields_of (List.map named a) in constr:(record $f)
   end.
 
 (* The k arguments of a constructor packed in pairs, as fields_of reads them *)
@@ -673,14 +683,14 @@ Ltac2 derive_json () :=
   let packed k := let t := pack (last_hyps k) in t in
   match info with
   | [(_, c, a)] =>
-      Control.refine (fun () => let f := fields_of a in open_constr:(map_schema (record $f) _ _));
+      Control.refine (fun () => let p := payload a in open_constr:(map_schema $p _ _));
       Control.dispatch
         [make c (List.length a); (fun () => by_constructor [fun () => let t := packed (List.length a) in exact $t])]
   | _ =>
       let case (name, c, a) :=
         match a with
         | [] => open_constr:(constant $name $c _)
-        | _ => let f := fields_of a in open_constr:(with_data $name (record $f) _ _)
+        | _ => let p := payload a in open_constr:(with_data $name $p _ _)
         end in
       Control.refine (fun () =>
         let cs := List.fold_right (fun c l => open_constr:($c :: $l)) (List.map case info) open_constr:(nil) in
