@@ -1,0 +1,183 @@
+type json =
+  | Null
+  | Bool of bool
+  | Num of int
+  | Text of string
+  | List of json list
+  | Object of (string * json) list
+
+let rec to_yojson = function
+  | Null -> `Null
+  | Bool b -> `Bool b
+  | Num n -> `Int n
+  | Text s -> `String s
+  | List l -> `List (List.map to_yojson l)
+  | Object fields -> `Assoc (List.map (fun (k, v) -> (k, to_yojson v)) fields)
+
+exception Not_json
+
+let rec of_yojson = function
+  | `Null -> Null
+  | `Bool b -> Bool b
+  | `Int n when n >= 0 -> Num n
+  | `String s -> Text s
+  | `List l -> List (List.map of_yojson l)
+  | `Assoc fields -> Object (List.map (fun (k, v) -> (k, of_yojson v)) fields)
+  | _ -> raise Not_json
+
+let to_string json = Yojson.Safe.to_string (to_yojson json)
+
+let of_string s =
+  match of_yojson (Yojson.Safe.from_string s) with
+  | json -> Some json
+  | exception (Not_json | Yojson.Json_error _) -> None
+
+type id = { client : string; seq : int }
+
+type ('job, 'reply) t = {
+  ask : string -> int -> 'job -> json;
+  reply_to : string -> int -> json -> 'reply option;
+}
+
+let make ~ask ~reply_to = { ask; reply_to }
+let envelope t id job = to_string (t.ask id.client id.seq job)
+
+type response = { status : int; body : string }
+
+(* ===== the client ===== *)
+
+let detail { status; body } =
+  match Yojson.Safe.from_string body with
+  | `Assoc fields -> (
+      match List.assoc_opt "detail" fields with
+      | Some (`String d) -> Printf.sprintf "%d: %s" status d
+      | _ -> string_of_int status)
+  | _ | (exception Yojson.Json_error _) -> string_of_int status
+
+type outbox = { load : unit -> (id * string) list; store : (id * string) list -> unit }
+
+let memory () =
+  let l = ref [] in
+  { load = (fun () -> !l); store = (fun q -> l := q) }
+
+(* Sends an envelope until the reply to it comes. A 4xx is an Error, and so is a 2xx that is not the reply (the
+   server's API is not the client's) *)
+let deliver t ~id ~send ~wait body =
+  let rec go delay =
+    match send body with
+    | Ok r when r.status / 100 = 4 -> Error (detail r)
+    | Ok { status; body } when status / 100 = 2 -> (
+        match Option.bind (of_string body) (t.reply_to id.client id.seq) with
+        | Some reply -> Ok reply
+        | None -> Error (Printf.sprintf "%d: the reply is not one to this envelope" status))
+    | Ok _ | Error _ -> again delay
+  and again delay =
+    wait delay;
+    go (min (2 * delay) 3000)
+  in
+  go 100
+
+(* As Net.v's browser, with its outbox (Net_outbox): the job goes last, and the oldest envelope is sent until its reply
+   comes and then taken out, until the job's *)
+let call t ~id ~send ~wait ?(outbox = memory ()) job =
+  let body = envelope t id job in
+  outbox.store (Net_outbox.push (outbox.load ()) (id, body));
+  let rec go () =
+    match Net_outbox.oldest (outbox.load ()) with
+    | Some (id', body') ->
+        let reply = deliver t ~id:id' ~send ~wait body' in
+        (* Unless another page of the browser took it out first *)
+        let q = outbox.load () in
+        (match Net_outbox.oldest q with
+        | Some (i, _) when i = id' -> outbox.store (Net_outbox.pop q)
+        | _ -> ());
+        if id' = id then reply else go ()
+    (* Another page of the browser got its reply *)
+    | None -> deliver t ~id ~send ~wait body
+  in
+  go ()
+
+(* ===== the server ===== *)
+
+type answered = Replied of json | Outdated | Unreadable
+
+let problem status title detail =
+  {
+    status;
+    body =
+      Yojson.Safe.to_string
+        (`Assoc [ ("title", `String title); ("status", `Int status); ("detail", `String detail) ]);
+  }
+
+let answer f body =
+  match Option.map f (of_string body) with
+  | Some (Replied reply) -> { status = 200; body = to_string reply }
+  | Some Outdated -> problem 409 "Conflict" "a newer job of this client came first"
+  | Some Unreadable | None -> problem 400 "Bad Request" "the body is not an envelope with a job"
+
+let rec normal = function
+  | Object fields -> Object (List.sort compare (List.map (fun (k, v) -> (k, normal v)) fields))
+  | List l -> List (List.map normal l)
+  | json -> json
+
+let agree a b =
+  a.status = b.status
+  && (a.status / 100 <> 2
+     || Option.map normal (of_string a.body) = Option.map normal (of_string b.body))
+
+(* ===== a simulated network ===== *)
+
+module Sim = struct
+  type event = Delivered of string | Lost of string | Reply_lost of string | Crashed of string
+
+  exception Crash
+
+  type net = {
+    rng : Random.State.t;
+    others : Random.State.t -> string option;
+    crash : bool;
+    answer : string -> response;
+    mutable sent : string list;
+    mutable trace : event list;
+  }
+
+  let make ~seed ?(others = fun _ -> None) ?(crash = false) answer =
+    { rng = Random.State.make [| seed |]; others; crash; answer; sent = []; trace = [] }
+
+  let deliver net body =
+    net.trace <- Delivered body :: net.trace;
+    net.answer body
+
+  let one_in net n = Random.State.int net.rng n = 0
+
+  let crash net body =
+    if net.crash && one_in net 10 then (
+      net.trace <- Crashed body :: net.trace;
+      raise Crash)
+
+  let send net body =
+    net.sent <- body :: net.sent;
+    for _ = 1 to Random.State.int net.rng 3 do
+      if one_in net 2 then
+        Option.iter
+          (fun b ->
+            net.sent <- b :: net.sent;
+            ignore (deliver net b))
+          (net.others net.rng)
+      else
+        ignore (deliver net (List.nth net.sent (Random.State.int net.rng (List.length net.sent))))
+    done;
+    crash net body;
+    if one_in net 4 then (
+      net.trace <- Lost body :: net.trace;
+      Error "lost")
+    else
+      let response = deliver net body in
+      crash net body;
+      if one_in net 4 then (
+        net.trace <- Reply_lost body :: net.trace;
+        Error "reply lost")
+      else Ok response
+
+  let trace net = List.rev net.trace
+end

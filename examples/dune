@@ -1,5 +1,5 @@
-; Dev server that serves the examples on http://localhost:8080/
+; Dev server that serves the examples on http://localhost:8080/, and runs the server of 06_net
 
 (executable
  (name serve)
- (libraries cohttp-eio eio_main))
+ (libraries cohttp-eio eio_main uuu.net guestbook_server))

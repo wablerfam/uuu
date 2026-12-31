@@ -1,0 +1,104 @@
+(** A client and a server over a network that may lose a message, deliver it again later, or deliver
+    it after newer ones ([rocq/Net.v]). A client numbers its jobs and puts each in an envelope with
+    its name and number, sending it until the reply comes back and only then the next; the server
+    keeps each client's last number and reply, so a job is done at most once however often it is
+    sent. What is sent and how it looks are in the app's [Api.v] (with [Net.v]'s schemas), extracted
+    with it: here are JSON as text, the client's sending, the server's answer, and a simulated
+    network to test the two against *)
+
+(** {1 JSON} *)
+
+type json =
+  | Null
+  | Bool of bool
+  | Num of int  (** never negative: it is a natural number in Rocq *)
+  | Text of string
+  | List of json list
+  | Object of (string * json) list  (** [Net.v]'s [json], extracted *)
+
+val to_string : json -> string
+
+val of_string : string -> json option
+(** None for what is not JSON, and for a number that is not a natural number (Rocq's [nat]) *)
+
+(** {1 The client} *)
+
+type id = { client : string; seq : int }
+(** An envelope's: the client's name, and the number of the job, higher than the client's last *)
+
+type ('job, 'reply) t
+
+val make :
+  ask:(string -> int -> 'job -> json) ->
+  reply_to:(string -> int -> json -> 'reply option) ->
+  ('job, 'reply) t
+(** With the extracted [Net.ask] and [Net.reply_to] of the app's schemas *)
+
+val envelope : ('job, _) t -> id -> 'job -> string
+
+type response = { status : int; body : string }
+
+type outbox = {
+  load : unit -> (id * string) list;  (** the envelopes not yet answered, oldest first *)
+  store : (id * string) list -> unit;
+}
+(** Where the client keeps the envelopes it has not got a reply to, so a client that starts again (a
+    reload) sends them again with the same IDs: done at most once all the same *)
+
+val call :
+  ('job, 'reply) t ->
+  id:id ->
+  send:(string -> (response, string) result) ->
+  wait:(int -> unit) ->
+  ?outbox:outbox ->
+  'job ->
+  ('reply, string) result
+(** [call t ~id ~send ~wait job] puts the envelope of [job] last in [outbox] (in memory if not
+    given), and sends the oldest envelope there with [send] until its reply comes back, waiting
+    [wait ms] between (100 ms, doubling up to 3 s), then the next, until the reply to [job]: the
+    browser of [Net.v]'s [in_order_go]. A 4xx is an [Error], with the problem's detail (the server
+    cannot read the envelope, or it got a newer job of the client first: 409), and so is a 2xx that
+    is not the reply to the envelope (the server's API is not the client's). Anything else is sent
+    again *)
+
+(** {1 The server} *)
+
+type answered = Replied of json | Outdated | Unreadable  (** [Net.v]'s [answered], extracted *)
+
+val answer : (json -> answered) -> string -> response
+(** [answer f body] replies to a request body with what [f] (the app's extracted [Net.answer])
+    gives. An envelope older than its client's last is 409, and what is not JSON, or what [f] cannot
+    read, 400: problems (RFC 9457) *)
+
+val agree : response -> response -> bool
+(** Whether two responses say the same: the same status, and for a 2xx the same JSON, in any order
+    of fields. To check a server written by hand against the app's [Api.v]: send each request to it
+    and to the extracted one, over [Sim] *)
+
+(** {1 A simulated network} *)
+
+module Sim : sig
+  type event =
+    | Delivered of string  (** the server got this request *)
+    | Lost of string  (** a request lost on the way *)
+    | Reply_lost of string  (** the server got it, but the reply was lost *)
+    | Crashed of string  (** the client stopped while sending it *)
+
+  exception Crash
+
+  type net
+
+  val make :
+    seed:int ->
+    ?others:(Random.State.t -> string option) ->
+    ?crash:bool ->
+    (string -> response) ->
+    net
+  (** A network to the server [answer], deciding by [seed] what it loses and delivers again. Before
+      each request it may deliver copies of earlier ones (from this client or others) and requests
+      of other clients ([others]). With [crash], a request may raise [Crash] before or after the
+      server got it: the client stops there, as when its page is closed *)
+
+  val send : net -> string -> (response, string) result
+  val trace : net -> event list
+end

@@ -1,0 +1,209 @@
+(* Runs the client's atom (guestbook_client.ml) and the server (guestbook_server.ml) over a simulated network that loses
+   requests and replies, delivers copies of earlier requests late, delivers other clients' notes, and stops the client
+   while it sends (a closed page; a new client starts with the same outbox, as a reload does). Whatever it does, what
+   Api.v and Spec.v prove must hold of the real code: the server is Api.posted_once's (each envelope's note kept once,
+   in the order they first came, as each client sends one job at a time), each note posted is kept once and in order, and
+   the client shows the first notes of the server. The same runs against a server written by hand, checked against
+   Api.v on every request *)
+
+open Guestbook_client
+
+let rec prefix a b =
+  match (a, b) with [], _ -> true | x :: a, y :: b -> x = y && prefix a b | _ :: _, [] -> false
+
+(* Another client posts a note *)
+let others =
+  let n = ref 0 in
+  fun rng ->
+    if Random.State.bool rng then (
+      incr n;
+      Some
+        (Uuu_net.envelope net
+           { client = Printf.sprintf "other-%d" !n; seq = 1 }
+           (Send (Printf.sprintf "other %d" !n))))
+    else None
+
+(* An outbox in memory, kept across the clients *)
+let memory_outbox () =
+  let l = ref [] in
+  { Uuu_net.load = (fun () -> !l); store = (fun q -> l := q) }
+
+(* A server written by hand, as one in another language or over a database would be, with JSON of its own. With bug, it
+   serves again an envelope older than its client's last *)
+let by_hand ?(bug = false) () =
+  let notes = ref [] and last = Hashtbl.create 8 in
+  let respond status body = { Uuu_net.status; body } in
+  fun body ->
+    let job = function
+      | `String "Load" -> Some None
+      | `Assoc [ ("Send", `Assoc f) ] -> (
+          match List.assoc_opt "note" f with Some (`String n) -> Some (Some n) | _ -> None)
+      | _ -> None
+    in
+    match Yojson.Safe.from_string body with
+    | `Assoc l -> (
+        match
+          ( List.assoc_opt "client" l,
+            List.assoc_opt "seq" l,
+            Option.bind (List.assoc_opt "job" l) job )
+        with
+        | Some (`String c), Some (`Int n), Some note when n >= 0 -> (
+            let replied r =
+              respond 200
+                (Yojson.Safe.to_string
+                   (`Assoc
+                      [
+                        ( "reply",
+                          `List
+                            (List.mapi
+                               (fun i n -> `Assoc [ ("note", `String n); ("no", `Int (i + 1)) ])
+                               r) );
+                        ("seq", `Int n);
+                        ("client", `String c);
+                      ]))
+            in
+            match Hashtbl.find_opt last c with
+            | Some (m, r) when m = n -> replied r
+            | Some (m, _) when n < m && not bug -> respond 409 "{}"
+            | _ ->
+                Option.iter (fun n -> notes := !notes @ [ n ]) note;
+                Hashtbl.replace last c (n, !notes);
+                replied !notes)
+        | _ -> respond 400 "{}")
+    | _ | (exception Yojson.Json_error _) -> respond 400 "{}"
+
+(* Over the network to the server (Guestbook_server's, or one by hand checked against it) *)
+let run ?by_hand seed posts =
+  Guestbook_server.server := Spec.start [];
+  let agreed = ref true in
+  let answer =
+    match by_hand with
+    | None -> Guestbook_server.handle
+    | Some server ->
+        fun body ->
+          let response = server body in
+          if not (Uuu_net.agree (Guestbook_server.handle body) response) then agreed := false;
+          response
+  in
+  let sim = Uuu_net.Sim.make ~seed ~others ~crash:true answer in
+  let outbox = memory_outbox () in
+  let clients = ref 0 in
+  (* A client: it posts notes until it stops, and returns the ones left and its state *)
+  let client posts =
+    incr clients;
+    let name = Printf.sprintf "client-%d" !clients and seq = ref 0 in
+    let crashed = ref false in
+    let handler f =
+      match f () with
+      | () -> ()
+      | effect Call job, k -> (
+          incr seq;
+          match
+            Uuu_net.call net ~id:{ client = name; seq = !seq } ~send:(Uuu_net.Sim.send sim)
+              ~wait:ignore ~outbox job
+          with
+          | result -> Effect.Deep.continue k result
+          (* The page is gone: nothing after the job runs *)
+          | exception Uuu_net.Sim.Crash -> crashed := true)
+    in
+    Uuu.with_store ~handler (Uuu.create_store ()) (fun () ->
+        ignore (Uuu.get_atom guestbook_atom);
+        Uuu.settle ();
+        let rec go = function
+          | posts when !crashed -> posts
+          | [] -> []
+          | note :: posts ->
+              let (_ : unit -> unit) =
+                Uuu.spawn (fun () -> Uuu.set_atom guestbook_atom (Spec.Post note))
+              in
+              Uuu.settle ();
+              go posts
+        in
+        let left = go posts in
+        (left, !crashed, Uuu.get_atom guestbook_atom))
+  in
+  (* New clients until one has posted all and not stopped *)
+  let rec clients posts =
+    match client posts with [], false, last -> last | left, _, _ -> clients left
+  in
+  let last = clients posts in
+  let delivered =
+    List.filter_map
+      (function Uuu_net.Sim.Delivered body -> Uuu_net.of_string body | _ -> None)
+      (Uuu_net.Sim.trace sim)
+  in
+  let store = !Guestbook_server.server.state and envelopes = Spec.api_envelopes delivered in
+  (* Api.posted_once, of the real server *)
+  !agreed
+  && Spec.in_order String.equal [] envelopes
+  && store = Spec.numbered 0 (Spec.sent (Spec.firsts String.equal [] envelopes))
+  && List.filter
+       (fun n -> not (String.starts_with ~prefix:"other" n))
+       (List.map (fun (e : Spec.entry) -> e.note) store)
+     = posts
+  && (not last.busy) && prefix last.notes store
+
+let posts =
+  QCheck.(
+    make Gen.(pair int (list_size (int_range 0 6) (map (Printf.sprintf "note %d") nat_small))))
+
+let test =
+  QCheck.Test.make ~count:300
+    ~name:"06_net: over a faulty network, what Api.v and Spec.v prove holds" posts
+    (fun (seed, posts) -> run seed posts)
+
+let by_hand_test =
+  QCheck.Test.make ~count:300 ~name:"06_net: a server written by hand answers as Api.v's" posts
+    (fun (seed, posts) -> run ~by_hand:(by_hand ()) seed posts)
+
+let () =
+  Eio_brr.start @@ fun () ->
+  let check ok name =
+    print_endline ((if ok then "ok   " else "FAIL ") ^ name);
+    ok
+  in
+  let bad =
+    check
+      ((Guestbook_server.handle {|{"client":"x","seq":1,"job":"nothing"}|}).status = 400)
+      "the server answers only envelopes with a job"
+  in
+  (* The examples at the top of Api.v *)
+  let examples =
+    Guestbook_server.server := Spec.start [];
+    let post = Uuu_net.envelope net { client = "c1"; seq = 1 } (Send "hello")
+    and load = Uuu_net.envelope net { client = "c1"; seq = 2 } Load in
+    let replied seq =
+      {
+        Uuu_net.status = 200;
+        body = Printf.sprintf {|{"client":"c1","seq":%d,"reply":[{"no":1,"note":"hello"}]}|} seq;
+      }
+    in
+    check
+      (post = {|{"client":"c1","seq":1,"job":{"Send":{"note":"hello"}}}|}
+      && Guestbook_server.handle post = replied 1
+      && load = {|{"client":"c1","seq":2,"job":"Load"}|}
+      && Guestbook_server.handle load = replied 2
+      && (Guestbook_server.handle post).status = 409)
+      "the examples at the top of Api.v, and a 409 for an old envelope"
+  in
+  let unreadable =
+    check
+      (Result.is_error
+         (Uuu_net.call net ~id:{ client = "c1"; seq = 1 }
+            ~send:(fun _ ->
+              Ok { Uuu_net.status = 200; body = {|{"client":"c1","seq":1,"reply":"?"}|} })
+            ~wait:(fun _ -> failwith "sent again")
+            Load))
+      "a reply the client cannot read is an error, not sent again"
+  in
+  let found =
+    check
+      (List.exists
+         (fun seed -> not (run ~by_hand:(by_hand ~bug:true ()) seed [ "a"; "b"; "c" ]))
+         (List.init 100 Fun.id))
+      "checked against Api.v, a server by hand that serves an old envelope again is found"
+  in
+  if
+    QCheck_base_runner.run_tests [ test; by_hand_test ] > 0
+    || not (bad && examples && unreadable && found)
+  then exit 1

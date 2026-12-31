@@ -1,4 +1,5 @@
-(* Serves the static files in _build/default/examples on http://localhost:8080/ (set PORT and ROOT to change them). /01_simple/ serves 01_simple/index.html *)
+(* Serves the static files in _build/default/examples on http://localhost:8080/ (set PORT and ROOT to change them). /01_simple/ serves 01_simple/index.html.
+   POST /06_net/api is the server of 06_net *)
 
 let content_type path =
   match Filename.extension path with
@@ -32,8 +33,19 @@ let () =
     Eio.Path.(
       Eio.Stdenv.fs env / Option.value ~default:"_build/default/examples" (Sys.getenv_opt "ROOT"))
   in
-  let callback _socket request _body =
-    let status, headers, body = route root request in
+  let callback _socket request body =
+    let status, headers, body =
+      if Http.Request.meth request = `POST && Http.Request.resource request = "/06_net/api" then
+        let { Uuu_net.status; body } = Guestbook_server.handle (Eio.Flow.read_all body) in
+        ( Http.Status.of_int status,
+          Http.Header.of_list
+            [
+              ( "content-type",
+                if status = 200 then "application/json" else "application/problem+json" );
+            ],
+          body )
+      else route root request
+    in
     Cohttp_eio.Server.respond_string ~headers ~status ~body ()
   in
   let port = Option.fold ~none:8080 ~some:int_of_string (Sys.getenv_opt "PORT") in

@@ -269,6 +269,35 @@ await click("pay $10");
 check("05_verified: after a decline the cart can be changed and paid", await until(async () => (await text()).includes("order 2: cake, cake ($10), receipt R-002")), await text());
 check("05_verified: earlier orders are kept", (await text()).includes("order 1: coffee, cake ($8)"), await text());
 
+// 06_net: a guestbook whose client and server (serve.exe) share a specification proved in Rocq, over a network that
+// may lose and repeat messages
+await open("examples/06_net");
+const notes = () => evaluate("[...document.querySelectorAll('li')].map((li) => li.textContent)");
+const idle = () => evaluate("!document.querySelector('button').disabled");
+// Wait longer than until: a request sent again waits up to 3 s
+const eventually = async (condition) => {
+  for (let i = 0; i < 100; i++) {
+    if (await condition()) return true;
+    await sleep(100);
+  }
+  return false;
+};
+check("06_net: loads the notes from the server", await until(idle), await text());
+await type("input[name=note]", 'a "quoted" note (with 括弧)');
+await click("Post");
+check("06_net: a posted note comes back from the server", await until(async () => (await notes()).at(-1) === '1. a "quoted" note (with 括弧)' && (await idle())), await notes());
+// The server cannot be reached: the post waits in the outbox, and the page is reloaded
+await send("Network.enable");
+await send("Network.setBlockedURLs", { urls: ["*/06_net/api"] });
+await type("input[name=note]", "sent while offline");
+await click("Post");
+await sleep(300);
+check("06_net: while the server cannot be reached, the post waits", !(await idle()) && (await evaluate("localStorage.length")) === 1, await text());
+await open("examples/06_net");
+await send("Network.setBlockedURLs", { urls: [] });
+check("06_net: after a reload, the post in the outbox is sent and shown once", await eventually(async () => (await idle()) && JSON.stringify(await notes()) === JSON.stringify(['1. a "quoted" note (with 括弧)', "2. sent while offline"])), await notes());
+check("06_net: the outbox is empty again", (await evaluate("localStorage.getItem('uuu.net.outbox /06_net/api')")) === "[]", await evaluate("JSON.stringify(localStorage)"));
+
 // regions: the order of the places that rerender
 await open("test/pages/regions");
 const mounts = () => evaluate("window.mounts");

@@ -1,0 +1,19 @@
+; The client's atom and the server over a simulated network, run by node with dune test
+
+(test
+ (name main)
+ (modes js)
+ (js_of_ocaml
+  (flags
+   (:standard --effects=cps)))
+ (libraries
+  eio
+  eio_brr
+  uuu
+  uuu.net
+  yojson
+  qcheck-core
+  qcheck-core.runner
+  guestbook_spec
+  guestbook_server
+  guestbook_client))

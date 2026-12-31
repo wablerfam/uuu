@@ -6,7 +6,7 @@ A single-page application library for OCaml 5. It builds on [Eio](https://github
 - **Views** are plain OCaml expressions written in the shape of [htmlit](https://erratique.ch/software/htmlit).
 - **Rendering** follows [React](https://react.dev): Suspense, transitions, memo and lazy.
 - **Outside-world work** (fetching, timers, storage) is written by the app as ordinary OCaml effects and handlers. uuu only owns the frontend lifecycle: fibers, where handlers are installed, cancellation and redrawing.
-- **Proofs** fit in: `step_atom` runs a specification proved in [Rocq](https://rocq-prover.org) and extracted to OCaml, `rocq/Uuu.v` states uuu's screen rules for the proofs, and `uuu.stm` checks the rest of the app against the specification with [qcheck-stm](https://github.com/ocaml-multicore/multicoretests), pressing the real buttons. See `examples/05_verified`, a shopping cart whose checkout is proved never to charge twice.
+- **Proofs** fit in: `step_atom` runs a specification proved in [Rocq](https://rocq-prover.org) and extracted to OCaml, `rocq/Uuu.v` states uuu's screen rules for the proofs, and `uuu.stm` checks the rest of the app against the specification with [qcheck-stm](https://github.com/ocaml-multicore/multicoretests), pressing the real buttons. See `examples/05_verified`, a shopping cart whose checkout is proved never to charge twice. `rocq/Net.v` and `uuu.net` carry the jobs of a specification between a client and a server over a network that loses and repeats messages, with what the app proves holding whatever the network does, and check the real code over a simulated one (`examples/06_net`).
 
 ```ocaml
 let count_atom = Uuu.atom 0
@@ -70,14 +70,14 @@ Then add `uuu` to the `libraries` of your executable and build it with `--effect
 
 ## Development
 
-The repository uses a Nix dev shell with a project-local opam root. The shell also has Rocq, which `make build` uses to check the proofs of `examples/05_verified`; without Rocq, that example does not build (`spec.ml` is extracted from the proofs).
+The repository uses a Nix dev shell with a project-local opam root. The shell also has Rocq, which `make build` uses to check the proofs of `examples/05_verified` and `examples/06_net`; without Rocq, those examples do not build (`spec.ml` is extracted from the proofs).
 
 ```sh
 nix develop -c make setup         # once: create .opam/ and install dependencies
 nix develop -c make perf          # performance tests (release build): atoms in node, rendering in headless Chrome
 nix develop -c make build         # build the library and examples
-nix develop -c make serve         # serve examples on http://localhost:8080/
-nix develop -c make test          # atom tests and the 05_verified check (js_of_ocaml + node)
+nix develop -c make serve         # serve examples on http://localhost:8080/ (and the server of 06_net)
+nix develop -c make test          # atom tests and the 05_verified and 06_net checks (js_of_ocaml + node)
 nix develop -c make test-browser  # headless Chrome tests for the examples
 nix develop -c make fmt           # ocamlformat
 ```
@@ -91,6 +91,7 @@ Examples (`examples/`):
 | `03_react_jotai` | Jotai atoms in a notes app: primitive, derived, write-only and read-write atoms, async atoms, `on_mount_atom`, per-id atoms and refetching; `fieldset disabled` while saving |
 | `04_effect` | effects and handlers: the same `Find_account` effect served by a fetch handler (abortable) or by a fake one (`?fake`); failures raised into `El.suspense` and recreated with `El.key` |
 | `05_verified` | an app built on a proof: a shopping cart and checkout whose logic is specified and proved in Rocq (`Spec.v`: a cart is charged only by an accepted checkout, exactly once, cannot change while it is being paid, and orders are never lost, each staying the same row of the list; `make build` checks the proofs and extracts `spec.ml`), run by `Uuu.step_atom` (`shop.ml`), drawn by `shop_view.ml`, and checked against the specification by `Uuu_stm.Make_step`, which presses the buttons of the screen with a fake payment API (`test/`, run by `make test`) |
+| `06_net` | a client and a server sharing their API over a faulty network: a guestbook whose `Api.v` has every job, its reply, what they look like as JSON and the server's `serve` (proved there: whatever the network delivers, each posted note is kept once, in the order they first came), and whose `Spec.v` has the client's `step` (it shows the notes the server had). Both are extracted to `spec.ml`: the server runs `Net.answer`, the client `Net.ask` and `Net.reply_to`, sending with `Uuu_net_fetch.call` from its handler (an outbox in localStorage sends again what a closed page left), and `serve.ml` (cohttp-eio) answers with `Guestbook_server.handle`. `test/` runs the real atom and server over `Uuu_net.Sim`, a network that loses, repeats and reorders requests and stops the client, and checks what the two files prove, and checks a server written by hand against `Api.v` over it |
 
 ## Guide
 
@@ -305,6 +306,58 @@ module Test = Uuu_stm.Make_step (Shop_test)
 
 For atoms not made with `step_atom`, `Uuu_stm.Make` takes a hand-written model (`next_state`) and an `observe` that reads the atoms. `uuu.stm` is built when qcheck-stm is installed. For each generated sequence of commands it runs the atoms in a store of their own (`with_store`), runs each command as an event handler does (`spawn`), and settles before comparing.
 
+### An API in Rocq, over a faulty network (uuu.net)
+
+An app's API is a Rocq file, `Api.v`, in place of an OpenAPI document: every job, its reply, what they look like as JSON, and what the server does, with what it is proved to do. RPC libraries share the types of a call; here the client and the server share the API's behaviour, proved over a network that may lose a message, deliver it again later, or deliver it after newer ones, and run as extracted code.
+
+`rocq/Net.v`, installed with uuu (it needs Rocq's standard library, `rocq-stdlib`), has each client number its jobs and put each in an envelope with its name and number, sending it until the reply comes back and only then the next. The server keeps, for each client, the number of the last job it served and its reply: it answers that one again without serving it, and an older one with no reply (`receive`, for any `serve`). It proves that whatever the network delivers, each job is served at most once, and, as each client sends one job at a time, that the server's state is that of serving the first delivery of each envelope once, in the order they first came (`each_once`), so the server need not be idempotent. It keeps one reply per client, not one per job (`one_each_run`). A browser does send one job at a time: modelled as one that keeps the envelopes not yet answered in an outbox, across its pages, and sends only the oldest, it is proved that whatever the network does and however often the page is reloaded, what the server gets is in order (`in_order_go`, `served_once`), and as the schemas read back what they write (`Roundtrip`, `derive_roundtrip`), so is the JSON it sends (`envelopes_asks`; in 06, `browser_posted_once`); `Uuu_net.call` sends so, running the model's outbox (`push`, `oldest`, `pop`), extracted to `lib/net/net_outbox.ml` (kept in the repository, so uuu.net builds without Rocq). It also has JSON and its schemas, found by type (`Json`), the envelopes `{"client": ..., "seq": ..., "job": ...}` and `{"client": ..., "seq": ..., "reply": ...}`, and the server's `answer` that reads one and writes the other. The schema of an app's type is derived from its definition (`derive_json`, in Ltac2), so as JSON a type is what `Api.v` says it is: a type with one constructor is an object of its arguments by their names, and one with more a variant, a constructor without arguments by its name and one with arguments as an object of its name and its arguments:
+
+```coq
+Require Import Net.
+
+(* "Load", or {"Send": {"note": "hello"}} *)
+Inductive job := Load | Send (note : PrimString.string).
+
+#[export] Instance job_json : Json job := ltac:(derive_json).
+
+(* It reads back what it writes, so the server reads the job the client sends (read_ask) *)
+#[export] Instance job_roundtrip : Roundtrip job.
+Proof. derive_roundtrip. Qed.
+
+(* {"no": 1, "note": "hello"} *)
+Record entry := { no : nat; note : PrimString.string }.
+
+#[export] Instance entry_json : Json entry := ltac:(derive_json).
+
+(* Whatever the server is sent, in whatever order and however often, it keeps the note of each envelope once, as each
+   client sends one job at a time *)
+Theorem posted_once : forall store vs,
+  in_order PrimString.eqb nil (envelopes (J := job) vs) = true ->
+  state (answer_all serve (start store) vs) =
+  store ++ numbered (length store) (sent (firsts PrimString.eqb nil (envelopes (J := job) vs))).
+```
+
+Text is Rocq's primitive string, extracted as an OCaml string. `uuu.net` (for the browser and a native server) turns the extracted JSON into text, and has the client's `call` (sending until the reply comes, with an outbox for what a closed page left: `uuu.net.fetch` keeps it in localStorage), the server's `answer` (to run the extracted `Net.answer`), and `Sim`, a simulated network that loses, repeats and reorders requests, delivers other clients' requests and stops the client while it sends, all decided by a seed. The client asks through an effect of its own, so a handler decides how a job travels: by fetch in the browser, or over `Sim` in a test, which runs the real atom and server and checks what the specification proves:
+
+```ocaml
+let net = Uuu_net.make ~ask:Spec.api_ask ~reply_to:Spec.api_reply_to
+
+let handler f =
+  match f () with
+  | () -> ()
+  | effect Call job, k ->
+      Effect.Deep.continue k
+        (Uuu_net.call net ~id:{ client; seq = next () } ~send:(Uuu_net.Sim.send sim) ~wait:ignore
+           ~outbox job)
+
+(* After the client's posts: Api.posted_once of the real server *)
+Spec.in_order String.equal [] envelopes && store = Spec.numbered 0 (Spec.sent (Spec.firsts String.equal [] envelopes))
+```
+
+What is assumed and not proved: the server keeps its state and each client's last reply together, and they last (a server that forgets them when it restarts serves a job sent again a second time); a client's name is known only to it (there is no authentication); the model of the clients is one browser, whose pages come one after another (pages open at once share the outbox without a lock, and other browsers are not proved); the last replies are kept forever, one for each page opened; and a client waits as long as the server cannot be reached.
+
+A server that cannot run the extracted code (in another language, or over a database) is checked against `Api.v` the same way: over `Sim`, each request goes to it and to the extracted server, and `Uuu_net.agree` tells whether the two responses say the same.
+
 ## Compatibility
 
 ### Jotai
@@ -408,7 +461,9 @@ All of this lives in `lib/`, about 2,500 lines. The public surface is `lib/uuu.m
 | `examples/` | examples and a small dev server (`serve.ml`, cohttp-eio) |
 | `perf/` | performance tests: atom propagation in node (`atom/`) and js-framework-benchmark operations in headless Chrome (`rows/`, `browser.mjs`) |
 | `lib/stm/` | `uuu.stm`, qcheck-stm tests of atoms (optional) |
+| `lib/net/` | `uuu.net`, JSON as text for `rocq/Net.v`, the client's call (with an outbox, Net.v's, extracted), the server's answer, a simulated network and `agree` to check a server by hand (for the browser and a native server), and `uuu.net.fetch`, the client's call by fetch |
 | `rocq/Uuu.v` | uuu's rules in Rocq (`step_atom` as `reachable`, `El.key` as `kept`, `El.suspense` as `no_fallback_again`), installed for specifications to require |
+| `rocq/Net.v` | a client and a server over a network that loses and repeats messages: envelopes numbered by each client, the server's last reply per client, and that each job is served at most once whatever the network delivers; JSON, schemas and the envelopes as JSON, for an app's `Api.v`. Installed for specifications to require |
 | `test/atom/` | atom tests, run in node through `Uuu.with_store` |
 | `test/pages/` | pages that exercise the renderer (`regions`, `dom`, `view_transition`) |
 | `test/browser.mjs` | headless Chrome checks over the examples and test pages (DevTools Protocol) |
