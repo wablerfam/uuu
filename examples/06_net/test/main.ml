@@ -1,10 +1,10 @@
 (* Runs the client's atom (guestbook_client.ml) and the server (guestbook_server.ml) over a simulated network that loses
    requests and replies, delivers copies of earlier requests late, delivers other clients' notes, and stops the client
    while it sends (a closed page; a new client starts with the same outbox, as a reload does). Whatever it does, what
-   Api.v and Spec.v prove must hold of the real code: the server is Api.posted_once's (each envelope's note kept once,
+   Rpc.v and Spec.v prove must hold of the real code: the server is Rpc.posted_once's (each envelope's note kept once,
    in the order they first came, as each client sends one job at a time), each note posted is kept once and in order, and
    the client shows the first notes of the server. The same runs against a server written by hand, checked against
-   Api.v on every request *)
+   Rpc.v on every request *)
 
 open Guestbook_client
 
@@ -96,11 +96,11 @@ let run ?by_hand seed posts =
     let handler f =
       match f () with
       | () -> ()
-      | effect Call job, k -> (
+      | effect Call call, k -> (
           incr seq;
           match
             Uuu_net.call net ~id:{ client = name; seq = !seq } ~send:(Uuu_net.Sim.send sim)
-              ~wait:ignore ~outbox job
+              ~wait:ignore ~outbox call
           with
           | result -> Effect.Deep.continue k result
           (* The page is gone: nothing after the job runs *)
@@ -132,8 +132,8 @@ let run ?by_hand seed posts =
       (function Uuu_net.Sim.Delivered body -> Uuu_net.of_string body | _ -> None)
       (Uuu_net.Sim.trace sim)
   in
-  let store = !Guestbook_server.server.state and envelopes = Spec.api_envelopes delivered in
-  (* Api.posted_once, of the real server *)
+  let store = !Guestbook_server.server.state and envelopes = Spec.rpc_envelopes delivered in
+  (* Rpc.posted_once, of the real server *)
   !agreed
   && Spec.in_order String.equal [] envelopes
   && store = Spec.numbered 0 (Spec.sent (Spec.firsts String.equal [] envelopes))
@@ -149,11 +149,11 @@ let posts =
 
 let test =
   QCheck.Test.make ~count:300
-    ~name:"06_net: over a faulty network, what Api.v and Spec.v prove holds" posts
+    ~name:"06_net: over a faulty network, what Rpc.v and Spec.v prove holds" posts
     (fun (seed, posts) -> run seed posts)
 
 let by_hand_test =
-  QCheck.Test.make ~count:300 ~name:"06_net: a server written by hand answers as Api.v's" posts
+  QCheck.Test.make ~count:300 ~name:"06_net: a server written by hand answers as Rpc.v's" posts
     (fun (seed, posts) -> run ~by_hand:(by_hand ()) seed posts)
 
 let () =
@@ -167,7 +167,7 @@ let () =
       ((Guestbook_server.handle {|{"client":"x","seq":1,"job":"nothing"}|}).status = 400)
       "the server answers only envelopes with a job"
   in
-  (* The examples at the top of Api.v *)
+  (* The examples at the top of Rpc.v *)
   let examples =
     Guestbook_server.server := Spec.start [];
     let post = Uuu_net.envelope net { client = "c1"; seq = 1 } (Send "hello")
@@ -184,7 +184,7 @@ let () =
       && load = {|{"client":"c1","seq":2,"job":"Load"}|}
       && Guestbook_server.handle load = replied 2
       && (Guestbook_server.handle post).status = 409)
-      "the examples at the top of Api.v, and a 409 for an old envelope"
+      "the examples at the top of Rpc.v, and a 409 for an old envelope"
   in
   let unreadable =
     check
@@ -193,17 +193,36 @@ let () =
             ~send:(fun _ ->
               Ok { Uuu_net.status = 200; body = {|{"client":"c1","seq":1,"reply":"?"}|} })
             ~wait:(fun _ -> failwith "sent again")
-            Load))
+            Spec.load))
       "a reply the client cannot read is an error, not sent again"
+  in
+  let gave_up =
+    Guestbook_server.server := Spec.start [];
+    let outbox = memory_outbox () and down = ref true and tried = ref 0 in
+    let send body =
+      incr tried;
+      if !down then Error "down" else Ok (Guestbook_server.handle body)
+    in
+    let call seq c =
+      Uuu_net.call net ~id:{ client = "c2"; seq } ~send ~wait:ignore ~outbox ~tries:3 c
+    in
+    let first = call 1 (Spec.post "late") in
+    let tries = !tried in
+    down := false;
+    check
+      (Result.is_error first && tries = 3
+      && call 2 Spec.load = Ok [ { Spec.no = 1; note = "late" } ])
+      "with tries, a server that cannot be reached is an error, and the next call sends the \
+       envelope first"
   in
   let found =
     check
       (List.exists
          (fun seed -> not (run ~by_hand:(by_hand ~bug:true ()) seed [ "a"; "b"; "c" ]))
          (List.init 100 Fun.id))
-      "checked against Api.v, a server by hand that serves an old envelope again is found"
+      "checked against Rpc.v, a server by hand that serves an old envelope again is found"
   in
   if
     QCheck_base_runner.run_tests [ test; by_hand_test ] > 0
-    || not (bad && examples && unreadable && found)
+    || not (bad && examples && unreadable && gave_up && found)
   then exit 1

@@ -34,7 +34,7 @@ Local Open Scope list_scope.
 (* Load the notes, or send a note: "Load", or {"Send": {"note": "hello"}} *)
 Inductive job := Load | Send (note : PrimString.string).
 
-#[export] Instance job_json : Json job := ltac:(derive_json).
+#[export] Instance job_json : Json job := ltac2:(derive_json).
 
 (* It reads back what it writes, so the server reads the job the client sends *)
 #[export] Instance job_roundtrip : Roundtrip job.
@@ -43,13 +43,17 @@ Proof. derive_roundtrip. Qed.
 (* A note the server keeps, numbered from 1: {"no": 1, "note": "hello"} *)
 Record entry := { no : nat; note : PrimString.string }.
 
-#[export] Instance entry_json : Json entry := ltac:(derive_json).
+#[export] Instance entry_json : Json entry := ltac2:(derive_json).
 
 #[export] Instance entry_roundtrip : Roundtrip entry.
 Proof. derive_roundtrip. Qed.
 
 (* Both reply with all the notes, oldest first: [{"no": 1, "note": "hello"}, ...] *)
 Definition reply := list entry.
+
+(* The calls: each job, and the notes of its reply *)
+Definition load : call job reply (list entry) := (Load, Some).
+Definition post (n : PrimString.string) : call job reply (list entry) := (Send n, Some).
 
 (* ===== the server ===== *)
 
@@ -59,6 +63,13 @@ Definition serve (store : list entry) (j : job) : list entry * reply :=
   | Load => (store, store)
   | Send n => let store := store ++ {| no := S (length store); note := n |} :: nil in (store, store)
   end.
+
+(* Each call gets the notes *)
+Theorem load_answers : answers serve load.
+Proof. intros s; discriminate. Qed.
+
+Theorem post_answers : forall n, answers serve (post n).
+Proof. intros n s; discriminate. Qed.
 
 (* The notes of the jobs, and those numbered from S k *)
 Fixpoint sent (js : list job) : list PrimString.string :=
@@ -97,7 +108,7 @@ Proof.
 Qed.
 
 (* What the client and the server run (uuu.net) *)
-Definition api_ask := ask (J := job).
-Definition api_reply_to := reply_to (R := reply).
-Definition api_answer := answer serve.
-Definition api_envelopes := envelopes (J := job).
+Definition rpc_ask := ask (J := job).
+Definition rpc_reply_to := reply_to (R := reply).
+Definition rpc_answer := answer serve.
+Definition rpc_envelopes := envelopes (J := job).

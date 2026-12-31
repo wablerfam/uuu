@@ -51,10 +51,10 @@ let outbox ~url =
 let client = lazy (new_id ())
 let seq = ref 0
 
-let call t ~url job =
+let call t ~url ?tries c =
   incr seq;
   Uuu_net.call t
     ~id:{ client = Lazy.force client; seq = !seq }
     ~send:(send ~url)
     ~wait:(fun ms -> Eio_brr.G.set_timeout ~ms)
-    ~outbox:(outbox ~url) job
+    ~outbox:(outbox ~url) ?tries c

@@ -2,7 +2,7 @@
     it after newer ones ([rocq/Net.v]). A client numbers its jobs and puts each in an envelope with
     its name and number, sending it until the reply comes back and only then the next; the server
     keeps each client's last number and reply, so a job is done at most once however often it is
-    sent. What is sent and how it looks are in the app's [Api.v] (with [Net.v]'s schemas), extracted
+    sent. What is sent and how it looks are in the app's [Rpc.v] (with [Net.v]'s schemas), extracted
     with it: here are JSON as text, the client's sending, the server's answer, and a simulated
     network to test the two against *)
 
@@ -46,21 +46,28 @@ type outbox = {
 (** Where the client keeps the envelopes it has not got a reply to, so a client that starts again (a
     reload) sends them again with the same IDs: done at most once all the same *)
 
+type ('job, 'reply, 'a) call = 'job * ('reply -> 'a option)
+(** [Net.v]'s [call], extracted: a job, and what its reply says (for [Get_weather], the weather of a
+    [Weather] reply) *)
+
 val call :
   ('job, 'reply) t ->
   id:id ->
   send:(string -> (response, string) result) ->
   wait:(int -> unit) ->
   ?outbox:outbox ->
-  'job ->
-  ('reply, string) result
-(** [call t ~id ~send ~wait job] puts the envelope of [job] last in [outbox] (in memory if not
-    given), and sends the oldest envelope there with [send] until its reply comes back, waiting
-    [wait ms] between (100 ms, doubling up to 3 s), then the next, until the reply to [job]: the
-    browser of [Net.v]'s [in_order_go]. A 4xx is an [Error], with the problem's detail (the server
-    cannot read the envelope, or it got a newer job of the client first: 409), and so is a 2xx that
-    is not the reply to the envelope (the server's API is not the client's). Anything else is sent
-    again *)
+  ?tries:int ->
+  ('job, 'reply, 'a) call ->
+  ('a, string) result
+(** [call t ~id ~send ~wait (job, of_reply)] puts the envelope of [job] last in [outbox] (in memory
+    if not given), and sends the oldest envelope there with [send] until its reply comes back,
+    waiting [wait ms] between (100 ms, doubling up to 3 s), then the next, until the reply to [job],
+    which it gives as [of_reply] says: the browser of [Net.v]'s [in_order_go], taking what
+    [Net.reply_of] does. A 4xx is an [Error], with the problem's detail (the server cannot read the
+    envelope, or it got a newer job of the client first: 409), and so is a 2xx that [of_reply]
+    cannot read (the server's API is not the client's). Anything else is sent again, or with
+    [tries], up to [tries] times for each envelope and then an [Error]: the envelopes stay in
+    [outbox], sent first by the next call, so the job may still be done *)
 
 (** {1 The server} *)
 
@@ -73,7 +80,7 @@ val answer : (json -> answered) -> string -> response
 
 val agree : response -> response -> bool
 (** Whether two responses say the same: the same status, and for a 2xx the same JSON, in any order
-    of fields. To check a server written by hand against the app's [Api.v]: send each request to it
+    of fields. To check a server written by hand against the app's [Rpc.v]: send each request to it
     and to the extracted one, over [Sim] *)
 
 (** {1 A simulated network} *)

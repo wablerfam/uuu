@@ -1,6 +1,6 @@
 ; make build checks the proofs in Spec.v and extracts spec.ml, which both the client and the server run.
-; Api.v (the API) requires uuu's Net.v (an app copies it with %{lib:uuu:rocq/Net.v}; here it is in the repository), and
-; Spec.v (the client) requires Api.v
+; Rpc.v (the API) requires uuu's Net.v (an app copies it with %{lib:uuu:rocq/Net.v}; here it is in the repository), and
+; Spec.v (the client) requires Rpc.v
 
 (rule
  (copy ../../rocq/Net.v Net.v))
@@ -12,14 +12,14 @@
   (run rocq compile -q %{deps})))
 
 (rule
- (targets Api.vo Api.glob)
- (deps Api.v Net.vo)
+ (targets Rpc.vo Rpc.glob)
+ (deps Rpc.v Net.vo)
  (action
-  (run rocq compile -q Api.v)))
+  (run rocq compile -q Rpc.v)))
 
 (rule
  (targets spec.ml spec.mli)
- (deps Spec.v Net.vo Api.vo)
+ (deps Spec.v Net.vo Rpc.vo)
  (action
   (run rocq compile -q -w -extraction-default-directory Spec.v)))
 

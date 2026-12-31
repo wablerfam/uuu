@@ -1,6 +1,6 @@
 (* A guestbook whose client and server share a specification proved in Rocq, over a network that may lose and repeat
    messages. Load the notes and post more.
-   - Api.v: the jobs, their replies, what they look like as JSON, and the server's serve. Proved there with Net.v:
+   - Rpc.v: the jobs, their replies, what they look like as JSON, and the server's serve. Proved there with Net.v:
      whatever the network does, each posted note is kept once and in order (the client sends one job at a time)
    - Spec.v: the client's step. Proved there: the client shows the notes the server had
    - guestbook_server.ml: the server (examples/serve.ml runs it with cohttp-eio: make serve)
@@ -11,12 +11,12 @@ open Guestbook_client
 
 (* ===== handler ===== *)
 
-(* Send the job in an envelope until its reply comes. A cancellation goes back to perform *)
+(* Send the call's job in an envelope until its reply comes. A cancellation goes back to perform *)
 let with_server f =
   match f () with
   | () -> ()
-  | effect Call job, k -> (
-      match Uuu_net_fetch.call net ~url:"/06_net/api" job with
+  | effect Call call, k -> (
+      match Uuu_net_fetch.call net ~url:"/06_net/api" call with
       | result -> Effect.Deep.continue k result
       | exception e -> Effect.Deep.discontinue k e)
 

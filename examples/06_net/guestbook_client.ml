@@ -1,13 +1,13 @@
-(* The guestbook's client: Spec.step in an atom. The jobs are done by the effect Call, so a handler decides how they
+(* The guestbook's client: Spec.step in an atom. Its calls are done by the effect Call, so a handler decides how they
    travel (main.ml: fetch; test/: a simulated network) *)
 
-(* The envelopes of Api.v *)
-let net = Uuu_net.make ~ask:Spec.api_ask ~reply_to:Spec.api_reply_to
+(* The envelopes of Rpc.v *)
+let net = Uuu_net.make ~ask:Spec.rpc_ask ~reply_to:Spec.rpc_reply_to
 
-type _ Effect.t += Call : Spec.job -> (Spec.reply, string) result Effect.t
+type _ Effect.t += Call : (Spec.job, Spec.reply, 'a) Uuu_net.call -> ('a, string) result Effect.t
 
-let perform job : Spec.cmd =
-  match Effect.perform (Call job) with Ok notes -> Got notes | Error e -> Failed e
+let perform call : Spec.cmd =
+  match Effect.perform (Call call) with Ok notes -> Got notes | Error e -> Failed e
 
 let guestbook_atom : (Spec.client, Spec.cmd, unit) Uuu.atom =
   Uuu.step_atom ~init:Spec.init ~step:Spec.step ~perform

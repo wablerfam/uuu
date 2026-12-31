@@ -9,14 +9,15 @@
    however often it is sent, the server need not be idempotent, and it keeps one reply per client (one_each_run), not
    one per job.
 
-   What is sent is JSON, and its shape is written here too (schemas), so an app's Api.v says every job, every reply
+   What is sent is JSON, and its shape is written here too (schemas), so an app's Rpc.v says every job, every reply
    and what they look like: an envelope is {"client": ..., "seq": ..., "job": ...} and its reply {"client": ...,
    "seq": ..., "reply": ...}, and the server's answer reads one and writes the other. Extracted, json is uuu.net's
-   Uuu_net.json, which turns it into text. Installed with uuu (lib/uuu/rocq/Net.v): an app copies it next to its Api.v
+   Uuu_net.json, which turns it into text. Installed with uuu (lib/uuu/rocq/Net.v): an app copies it next to its Rpc.v
    with %{lib:uuu:rocq/Net.v}. It needs Rocq's standard library (rocq-stdlib). The schemas an app derives are proved to
    read back what they write (Roundtrip, derive_roundtrip), so the server reads what the client sends (read_ask,
    envelopes_asks: so served_once holds of the JSON a browser sends), and the client the server's reply
-   (reply_to_replied).
+   (reply_to_replied). A call is a job and what its reply says (the weather of a Weather reply), and the server proved
+   to answer it so (answers) gives the client that (reply_of_answers).
 
    Assumed, not proved:
    - The server keeps its state and the last reply of each client together, and they last (in one transaction, if it
@@ -27,7 +28,9 @@
      in localStorage without a lock, and other browsers are left out (each would be one more client, in order of its
      own, but that is not proved).
    - The server keeps the last reply of each client forever: one more for each page opened.
-   - A client waits as long as the server cannot be reached, sending again every 3 s at most. *)
+   - A client waits as long as the server cannot be reached, sending again every 3 s at most, or gives up after as
+     many tries as it is told: its envelopes stay in the outbox, sent first by its next call, so a job it gave up on
+     may still be done. *)
 
 From Corelib Require Import Extraction.
 From Corelib Require ListDef PrimString.
@@ -523,6 +526,9 @@ Proof.
   induction l as [| x l IH]; [reflexivity |]; cbn -[json_schema]; rewrite (roundtrip x), IH; reflexivity.
 Qed.
 
+(* A call: a job, and what its reply says (Get_weather, and the weather of a Weather reply). uuu.net's call takes one *)
+Definition call (J R A : Type) : Type := (J * (R -> option A))%type.
+
 Section Json.
 
 Context {S J R : Type} (serve : S -> J -> S * R) `{Json J} `{Json R}.
@@ -566,6 +572,17 @@ Proof. intros RJ sv c n j; unfold answer; rewrite read_ask; reflexivity. Qed.
 
 Theorem reply_to_replied : forall {_ : Roundtrip R} c n r, reply_to c n (write replied (c, (n, r))) = Some r.
 Proof. intros RR c n r; unfold reply_to; cbn -[json_schema]; rewrite !roundtrip, eqb_refl, Nat.eqb_refl; reflexivity. Qed.
+
+(* What the client takes of the reply to a call (uuu.net's call does so) *)
+Definition reply_of {A} (k : call J R A) (c : PrimString.string) (n : nat) (v : json) : option A :=
+  match reply_to c n v with Some r => snd k r | None => None end.
+
+(* The server answers a call with a reply that says what it asks, whatever its state *)
+Definition answers {A} (k : call J R A) := forall s, snd k (snd (serve s (fst k))) <> None.
+
+Theorem reply_of_answers : forall {_ : Roundtrip R} {A} (k : call J R A), answers k ->
+  forall s c n, reply_of k c n (write replied (c, (n, snd (serve s (fst k))))) <> None.
+Proof. intros RR A k K s c n; unfold reply_of; rewrite reply_to_replied; apply K. Qed.
 
 (* What answer does with what is delivered is what run does with the envelopes in it: Net.once holds of it *)
 Fixpoint answer_all (sv : server) (vs : list json) : server :=
@@ -619,8 +636,10 @@ Extract Inductive json =>
    arguments ({"id": ..., "email": ...}, by their names), and one with more is a variant: a constructor without
    arguments is its name ("Load"), one with arguments an object of its name and its arguments ({"Send": {"note": ...}}).
    A single argument without a name (Account : account -> reply) is written as itself ({"Account": {"id": ...}}).
-   The schema of each argument is found by its type (Json). Use it as
-     #[export] Instance job_json : Json job := ltac:(derive_json). *)
+   The schema of each argument is found by its type (Json). A constructor or a field may be given another name
+   (Weather_block as "weather"). Use it as
+     #[export] Instance job_json : Json job := ltac2:(derive_json).
+     #[export] Instance block_json : Json block := ltac2:(derive_json Weather_block as "weather", Test_block as "test"). *)
 
 From Ltac2 Require Import Ltac2 Pstring.
 
@@ -634,15 +653,22 @@ Ltac2 rec arguments (t : constr) :=
   | _ => []
   end.
 
-Ltac2 rec fields_of (l : (string * constr) list) :=
+(* The JSON name of a constructor or a field: its own, or the one given for it *)
+Ltac2 name_in (names : (ident * constr) list) (n : string) : constr :=
+  match List.find_opt (fun (i, _) => String.equal (Ident.to_string i) n) names with
+  | Some (_, t) => t
+  | None => text_of n
+  end.
+
+Ltac2 rec fields_of (name : string -> constr) (l : (string * constr) list) :=
   match l with
   | [] => Control.throw (Invalid_argument None)
-  | [(n, ty)] => let n := text_of n in constr:(@last_field $ty $n (@json_schema $ty _))
-  | (n, ty) :: l => let n := text_of n in let rest := fields_of l in constr:(field $n (@json_schema $ty _) $rest)
+  | [(n, ty)] => let n := name n in constr:(@last_field $ty $n (@json_schema $ty _))
+  | (n, ty) :: l => let n := name n in let rest := fields_of name l in constr:(field $n (@json_schema $ty _) $rest)
   end.
 
 (* What a constructor's arguments are written as: one without a name as itself, and named ones as an object *)
-Ltac2 payload (a : (string option * constr) list) : constr :=
+Ltac2 payload (name : string -> constr) (a : (string option * constr) list) : constr :=
   match a with
   | [(None, ty)] => constr:(@json_schema $ty _)
   | _ =>
@@ -651,7 +677,7 @@ Ltac2 payload (a : (string option * constr) list) : constr :=
         | Some n => (n, ty)
         | None => Control.throw (Invalid_argument (Some (Message.of_string "derive_json: name the arguments")))
         end in
-      let f := fields_of (List.map named a) in constr:(record $f)
+      let f := fields_of name (List.map named a) in constr:(record $f)
   end.
 
 (* The k arguments of a constructor packed in pairs, as fields_of reads them *)
@@ -668,14 +694,21 @@ Ltac2 last_hyps (k : int) :=
 (* intro j; destruct j, then tacs on the goals of the constructors, in order *)
 Ltac2 by_constructor (tacs : (unit -> unit) list) := intro j; destruct j; Control.dispatch tacs.
 
-Ltac2 derive_json () :=
+Ltac2 derive (names : (ident * constr) list) :=
   let x := match! goal with [ |- Json ?x ] => x end in
   let ind := match Constr.Unsafe.kind x with Constr.Unsafe.Ind i _ => i | _ => Control.throw Not_found end in
   let data := Ind.data ind in
   let info := List.init (Ind.nconstructors data) (fun i =>
     let r := Std.ConstructRef (Ind.get_constructor data i) in
     let c := Env.instantiate r in
-    (text_of (Ident.to_string (List.last (Env.path r))), c, arguments (Constr.type c))) in
+    (Ident.to_string (List.last (Env.path r)), c, arguments (Constr.type c))) in
+  (* Each name given is of a constructor or a field *)
+  let own := List.flat_map (fun (n, _, a) => n :: List.map_filter (fun (n, _) => n) a) info in
+  List.iter (fun (i, _) =>
+    if List.exist (String.equal (Ident.to_string i)) own then ()
+    else Control.throw (Invalid_argument (Some (Message.concat (Message.of_string "derive_json: no constructor or field ")
+                                                   (Message.of_ident i))))) names;
+  let name := name_in names in
   (* From the packed arguments to the constructor *)
   let make c k () :=
     intro p; let t := Constr.Unsafe.make (Constr.Unsafe.App c (Array.of_list (unpack (Control.hyp @p) k))) in exact $t in
@@ -683,14 +716,15 @@ Ltac2 derive_json () :=
   let packed k := let t := pack (last_hyps k) in t in
   match info with
   | [(_, c, a)] =>
-      Control.refine (fun () => let p := payload a in open_constr:(map_schema $p _ _));
+      Control.refine (fun () => let p := payload name a in open_constr:(map_schema $p _ _));
       Control.dispatch
         [make c (List.length a); (fun () => by_constructor [fun () => let t := packed (List.length a) in exact $t])]
   | _ =>
-      let case (name, c, a) :=
+      let case (n, c, a) :=
+        let n := name n in
         match a with
-        | [] => open_constr:(constant $name $c _)
-        | _ => let p := payload a in open_constr:(with_data $name $p _ _)
+        | [] => open_constr:(constant $n $c _)
+        | _ => let p := payload name a in open_constr:(with_data $n $p _ _)
         end in
       Control.refine (fun () =>
         let cs := List.fold_right (fun c l => open_constr:($c :: $l)) (List.map case info) open_constr:(nil) in
@@ -706,7 +740,7 @@ Ltac2 derive_json () :=
         end) info))
   end.
 
-Ltac derive_json := ltac2:(derive_json ()).
+Ltac2 Notation "derive_json" names(list0(seq(ident, "as", constr(pstring)), ",")) := derive names.
 
 (* derive_roundtrip proves Roundtrip of a type whose schema derive_json made: by computing on each constructor, with
    Roundtrip of the types of its arguments. Use it as

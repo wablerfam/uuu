@@ -63,40 +63,64 @@ let memory () =
   let l = ref [] in
   { load = (fun () -> !l); store = (fun q -> l := q) }
 
-(* Sends an envelope until the reply to it comes. A 4xx is an Error, and so is a 2xx that is not the reply (the
-   server's API is not the client's) *)
-let deliver t ~id ~send ~wait body =
-  let rec go delay =
+type 'a delivered = Answered of ('a, string) result | Unreachable of string
+
+(* Sends an envelope until the reply to it comes, read by read, or tries times. A 4xx is an Error, and so is a 2xx that
+   read cannot read (the server's API is not the client's) *)
+let deliver read ~send ~wait ?tries body =
+  let rec go n delay =
     match send body with
-    | Ok r when r.status / 100 = 4 -> Error (detail r)
+    | Ok r when r.status / 100 = 4 -> Answered (Error (detail r))
     | Ok { status; body } when status / 100 = 2 -> (
-        match Option.bind (of_string body) (t.reply_to id.client id.seq) with
-        | Some reply -> Ok reply
-        | None -> Error (Printf.sprintf "%d: the reply is not one to this envelope" status))
-    | Ok _ | Error _ -> again delay
-  and again delay =
-    wait delay;
-    go (min (2 * delay) 3000)
+        match Option.bind (of_string body) read with
+        | Some reply -> Answered (Ok reply)
+        | None -> Answered (Error (Printf.sprintf "%d: the reply is not one to this call" status)))
+    | Ok r -> again n delay (detail r)
+    | Error e -> again n delay e
+  and again n delay why =
+    if Some n = tries then Unreachable why
+    else (
+      wait delay;
+      go (n + 1) (min (2 * delay) 3000))
   in
-  go 100
+  go 1 100
+
+type ('job, 'reply, 'a) call = 'job * ('reply -> 'a option)
 
 (* As Net.v's browser, with its outbox (Net_outbox): the job goes last, and the oldest envelope is sent until its reply
-   comes and then taken out, until the job's *)
-let call t ~id ~send ~wait ?(outbox = memory ()) job =
+   comes and then taken out, until the job's. Given up, the envelopes stay *)
+let call t ~id ~send ~wait ?(outbox = memory ()) ?tries (job, of_reply) =
   let body = envelope t id job in
   outbox.store (Net_outbox.push (outbox.load ()) (id, body));
+  let reply_of id json = t.reply_to id.client id.seq json in
+  let deliver read body = deliver read ~send ~wait ?tries body in
+  (* Unless another page of the browser took it out first *)
+  let take_out id' =
+    let q = outbox.load () in
+    match Net_outbox.oldest q with
+    | Some (i, _) when i = id' -> outbox.store (Net_outbox.pop q)
+    | _ -> ()
+  in
+  let unreachable why = Error ("the server cannot be reached: " ^ why) in
   let rec go () =
     match Net_outbox.oldest (outbox.load ()) with
-    | Some (id', body') ->
-        let reply = deliver t ~id:id' ~send ~wait body' in
-        (* Unless another page of the browser took it out first *)
-        let q = outbox.load () in
-        (match Net_outbox.oldest q with
-        | Some (i, _) when i = id' -> outbox.store (Net_outbox.pop q)
-        | _ -> ());
-        if id' = id then reply else go ()
+    | Some (id', body') when id' = id -> (
+        match deliver (fun json -> Option.bind (reply_of id json) of_reply) body' with
+        | Answered reply ->
+            take_out id;
+            reply
+        | Unreachable why -> unreachable why)
+    | Some (id', body') -> (
+        match deliver (reply_of id') body' with
+        | Answered _ ->
+            take_out id';
+            go ()
+        | Unreachable why -> unreachable why)
     (* Another page of the browser got its reply *)
-    | None -> deliver t ~id ~send ~wait body
+    | None -> (
+        match deliver (fun json -> Option.bind (reply_of id json) of_reply) body with
+        | Answered reply -> reply
+        | Unreachable why -> unreachable why)
   in
   go ()
 
