@@ -40,9 +40,11 @@ type id = { client : string; seq : int }
 type ('job, 'reply) t = {
   ask : string -> int -> 'job -> json;
   reply_to : string -> int -> json -> 'reply option;
+  query : 'job -> json option;
+  queried : json -> 'reply option;
 }
 
-let make ~ask ~reply_to = { ask; reply_to }
+let make ~ask ~reply_to ~query ~queried = { ask; reply_to; query; queried }
 let envelope t id job = to_string (t.ask id.client id.seq job)
 
 type response = { status : int; body : string }
@@ -87,14 +89,9 @@ let deliver read ~send ~wait ?tries body =
 
 type ('job, 'reply, 'a) call = 'job * ('reply -> 'a option)
 
-(* As Net.v's browser, with its outbox (Net_outbox): the job goes last, and the oldest envelope is sent until its reply
-   comes and then taken out, until the job's. Given up, the envelopes stay *)
-let call t ~id ~send ~wait ?(outbox = memory ()) ?tries (job, of_reply) =
-  let body = envelope t id job in
-  outbox.store (Net_outbox.push (outbox.load ()) (id, body));
-  let reply_of id json = t.reply_to id.client id.seq json in
-  let own json = Option.bind (reply_of id json) of_reply in
-  let deliver read body = deliver read ~send ~wait ?tries body in
+(* As Net.v's browser, with its outbox (Net_outbox): the oldest envelope is sent until its reply comes and then taken
+   out, until the outbox is empty or the oldest is mine (`Mine) *)
+let flush t ~send ~wait ~outbox ?tries mine =
   (* Unless another page of the browser took it out first *)
   let take_out id' =
     let q = outbox.load () in
@@ -104,22 +101,41 @@ let call t ~id ~send ~wait ?(outbox = memory ()) ?tries (job, of_reply) =
   in
   let rec go () =
     match Net_outbox.oldest (outbox.load ()) with
-    | Some (id', body') when id' = id -> (
-        match deliver own body' with
-        | Error (Unreachable _) as e -> e
-        | reply ->
-            take_out id;
-            reply)
+    | Some (id', body') when Some id' = mine -> `Mine (body', fun () -> take_out id')
     | Some (id', body') -> (
-        match deliver (reply_of id') body' with
-        | Error (Unreachable why) -> Error (Unreachable why)
+        match deliver (fun json -> t.reply_to id'.client id'.seq json) ~send ~wait ?tries body' with
+        | Error (Unreachable why) -> `Unreachable why
         | _ ->
             take_out id';
             go ())
-    (* Another page of the browser got its reply *)
-    | None -> deliver own body
+    | None -> `Empty
   in
   go ()
+
+(* A job that only reads is sent as a query, after the envelopes left in the outbox (so it reads what they did).
+   Another goes last in the outbox, and is sent when it is the oldest. Given up, the envelopes stay *)
+let call t ~id ~send ~wait ?(outbox = memory ()) ?tries (job, of_reply) =
+  let deliver read body = deliver read ~send ~wait ?tries body in
+  match t.query job with
+  | Some q -> (
+      match flush t ~send ~wait ~outbox ?tries None with
+      | `Unreachable why -> Error (Unreachable why)
+      | `Mine _ | `Empty ->
+          deliver (fun json -> Option.bind (t.queried json) of_reply) (to_string q))
+  | None -> (
+      let body = envelope t id job in
+      outbox.store (Net_outbox.push (outbox.load ()) (id, body));
+      let own json = Option.bind (t.reply_to id.client id.seq json) of_reply in
+      match flush t ~send ~wait ~outbox ?tries (Some id) with
+      | `Unreachable why -> Error (Unreachable why)
+      | `Mine (body', take_out) -> (
+          match deliver own body' with
+          | Error (Unreachable _) as e -> e
+          | reply ->
+              take_out ();
+              reply)
+      (* Another page of the browser got its reply *)
+      | `Empty -> deliver own body)
 
 (* ===== the server ===== *)
 
@@ -137,7 +153,9 @@ let answer f body =
   match Option.map f (of_string body) with
   | Some (Replied reply) -> { status = 200; body = to_string reply }
   | Some Outdated -> problem 409 "Conflict" "a newer job of this client came first"
-  | Some Unreadable | None -> problem 400 "Bad Request" "the body is not an envelope with a job"
+  | Some Unreadable | None ->
+      problem 400 "Bad Request"
+        "the body is not an envelope with a job, nor a query of a job that only reads"
 
 let rec normal = function
   | Object fields -> Object (List.sort compare (List.map (fun (k, v) -> (k, normal v)) fields))

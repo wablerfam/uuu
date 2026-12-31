@@ -40,7 +40,12 @@ let by_hand ?(bug = false) () =
           match List.assoc_opt "note" f with Some (`String n) -> Some (Some n) | _ -> None)
       | _ -> None
     in
+    let entries r =
+      `List (List.mapi (fun i n -> `Assoc [ ("note", `String n); ("no", `Int (i + 1)) ]) r)
+    in
     match Yojson.Safe.from_string body with
+    | `Assoc [ ("query", `String "Load") ] ->
+        respond 200 (Yojson.Safe.to_string (`Assoc [ ("reply", entries !notes) ]))
     | `Assoc l -> (
         match
           ( List.assoc_opt "client" l,
@@ -51,16 +56,7 @@ let by_hand ?(bug = false) () =
             let replied r =
               respond 200
                 (Yojson.Safe.to_string
-                   (`Assoc
-                      [
-                        ( "reply",
-                          `List
-                            (List.mapi
-                               (fun i n -> `Assoc [ ("note", `String n); ("no", `Int (i + 1)) ])
-                               r) );
-                        ("seq", `Int n);
-                        ("client", `String c);
-                      ]))
+                   (`Assoc [ ("reply", entries r); ("seq", `Int n); ("client", `String c) ]))
             in
             match Hashtbl.find_opt last c with
             | Some (m, r) when m = n -> replied r
@@ -171,20 +167,20 @@ let () =
   let examples =
     Guestbook_server.server := Spec.start [];
     let post = Uuu_net.envelope net { client = "c1"; seq = 1 } (Send "hello")
-    and load = Uuu_net.envelope net { client = "c1"; seq = 2 } Load in
-    let replied seq =
-      {
-        Uuu_net.status = 200;
-        body = Printf.sprintf {|{"client":"c1","seq":%d,"reply":[{"no":1,"note":"hello"}]}|} seq;
-      }
-    in
+    and load = Option.map Uuu_net.to_string (Spec.rpc_query Load)
+    and notes = {|[{"no":1,"note":"hello"}]|} in
+    let ok body = { Uuu_net.status = 200; body } in
     check
       (post = {|{"client":"c1","seq":1,"job":{"Send":{"note":"hello"}}}|}
-      && Guestbook_server.handle post = replied 1
-      && load = {|{"client":"c1","seq":2,"job":"Load"}|}
-      && Guestbook_server.handle load = replied 2
+      && Guestbook_server.handle post = ok ({|{"client":"c1","seq":1,"reply":|} ^ notes ^ "}")
+      && load = Some {|{"query":"Load"}|}
+      && Guestbook_server.handle {|{"query":"Load"}|} = ok ({|{"reply":|} ^ notes ^ "}")
+      && Spec.rpc_query (Send "x") = None
+      && (Guestbook_server.handle {|{"query":{"Send":{"note":"x"}}}|}).status = 400
+      && (Guestbook_server.handle (Uuu_net.envelope net { client = "c1"; seq = 2 } Load)).status
+         = 200
       && (Guestbook_server.handle post).status = 409)
-      "the examples at the top of Rpc.v, and a 409 for an old envelope"
+      "the examples at the top of Rpc.v, a 400 for a query of Send, and a 409 for an old envelope"
   in
   let unreadable =
     check

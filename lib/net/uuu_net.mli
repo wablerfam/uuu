@@ -32,8 +32,11 @@ type ('job, 'reply) t
 val make :
   ask:(string -> int -> 'job -> json) ->
   reply_to:(string -> int -> json -> 'reply option) ->
+  query:('job -> json option) ->
+  queried:(json -> 'reply option) ->
   ('job, 'reply) t
-(** With the extracted [Net.ask] and [Net.reply_to] of the app's schemas *)
+(** With the extracted [Net.ask], [Net.reply_to], [Net.query] and [Net.queried] of the app's schemas
+*)
 
 val envelope : ('job, _) t -> id -> 'job -> string
 
@@ -70,13 +73,15 @@ val call :
   ?tries:int ->
   ('job, 'reply, 'a) call ->
   ('a, error) result
-(** [call t ~id ~send ~wait (job, of_reply)] puts the envelope of [job] last in [outbox] (in memory
-    if not given), and sends the oldest envelope there with [send] until its reply comes back,
-    waiting [wait ms] between (100 ms, doubling up to 3 s), then the next, until the reply to [job],
-    which it gives as [of_reply] says: the browser of [Net.v]'s [in_order_go], taking what
-    [Net.reply_of] does. A 4xx is [Refused], and a 2xx that [of_reply] cannot read [Wrong_reply].
-    Anything else is sent again, or with [tries], up to [tries] times for each envelope and then
-    [Unreachable] *)
+(** [call t ~id ~send ~wait (job, of_reply)] sends a job that only reads as a query, once the
+    envelopes left in [outbox] are answered (so it reads what they did; its [id] unused): any number
+    of them may be sent at a time, and they are not kept. Another, it puts its envelope last in
+    [outbox] (in memory if not given), and sends the oldest envelope there with [send] until its
+    reply comes back, waiting [wait ms] between (100 ms, doubling up to 3 s), then the next, until
+    the reply to [job], which it gives as [of_reply] says: the browser of [Net.v]'s [in_order_go],
+    taking what [Net.reply_of] does. A 4xx is [Refused], and a 2xx that [of_reply] cannot read
+    [Wrong_reply]. Anything else is sent again, or with [tries], up to [tries] times for each
+    envelope and then [Unreachable] *)
 
 (** {1 The server} *)
 

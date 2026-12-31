@@ -17,7 +17,9 @@
    read back what they write (Roundtrip, derive_roundtrip), so the server reads what the client sends (read_ask,
    envelopes_asks: so served_once holds of the JSON a browser sends), and the client the server's reply
    (reply_to_replied). A call is a job and what its reply says (the weather of a Weather reply), and the server proved
-   to answer it so (answers) gives the client that (reply_of_answers).
+   to answer it so (answers) gives the client that (reply_of_answers). A job the app says only reads (reads, proved
+   with only_reads) may be sent as a query instead, at any time and without a number: the server serves it and keeps
+   nothing (answer_query), so what holds of the envelopes holds with queries among them.
 
    Assumed, not proved:
    - The server keeps its state and the last reply of each client together, and they last (in one transaction, if it
@@ -34,7 +36,7 @@
 
 From Corelib Require Import Extraction.
 From Corelib Require ListDef PrimString.
-From Corelib Require PrimFloat.
+From Corelib Require PrimFloat Uint63Axioms.
 From Stdlib Require Import Arith Bool ZArith Lia ExtrOcamlZInt.
 From Stdlib Require PString List.
 Import (notations) PrimString.
@@ -420,9 +422,13 @@ Definition number : schema nat :=
   {| write := fun n => Int (Z.of_nat n);
      read := fun v => match v with Int z => if Z.leb 0 z then Some (Z.to_nat z) else None | _ => None end |}.
 
-(* A float is written with a fraction (12.0), and only that is read as one *)
+(* An integer as a float (Float.of_int, extracted) *)
+Definition float_of_Z (z : Z) : PrimFloat.float :=
+  let f := PrimFloat.of_uint63 (Uint63Axioms.of_Z (Z.abs z)) in if Z.ltb z 0 then PrimFloat.opp f else f.
+
+(* A float is written with a fraction (12.0), and an integer (12, as JavaScript writes 12.0) is read as one too *)
 Definition decimal : schema PrimFloat.float :=
-  {| write := Float; read := fun v => match v with Float f => Some f | _ => None end |}.
+  {| write := Float; read := fun v => match v with Float f => Some f | Int z => Some (float_of_Z z) | _ => None end |}.
 
 Fixpoint read_all {X} (s : schema X) (l : list json) : option (list X) :=
   match l with
@@ -447,6 +453,19 @@ Definition last_field {X} (name : PrimString.string) (s : schema X) : fields X :
 Definition field {X Y} (name : PrimString.string) (s : schema X) (rest : fields Y) : fields (X * Y) :=
   {| put := fun p => (name, write s (fst p)) :: put rest (snd p);
      take := fun l => match find name l, take rest l with Some v, Some y => match read s v with Some x => Some (x, y) | None => None end | _, _ => None end |}.
+
+(* A field that may be left out: None is not written, and a field left out or null is read as None *)
+Definition optional_last {X} (name : PrimString.string) (s : schema X) : fields (option X) :=
+  {| put := fun x => match x with Some x => (name, write s x) :: nil | None => nil end;
+     take := fun l =>
+       match find name l with
+       | None => Some None
+       | Some v => match read s v with Some x => Some (Some x) | None => match v with Null => Some None | _ => None end end
+       end |}.
+
+Definition optional {X Y} (name : PrimString.string) (s : schema X) (rest : fields Y) : fields (option X * Y) :=
+  {| put := fun p => put (optional_last name s) (fst p) ++ put rest (snd p);
+     take := fun l => match take (optional_last name s) l, take rest l with Some x, Some y => Some (x, y) | _, _ => None end |}.
 
 Definition record {X} (f : fields X) : schema X :=
   {| write := fun x => Object (put f x); read := fun v => match v with Object l => take f l | _ => None end |}.
@@ -531,12 +550,17 @@ Definition call (J R A : Type) : Type := (J * (R -> option A))%type.
 
 Section Json.
 
-Context {S J R : Type} (serve : S -> J -> S * R) `{Json J} `{Json R}.
+Context {S J R : Type} (serve : S -> J -> S * R) (reads : J -> bool) `{Json J} `{Json R}.
 
 Definition envelope : schema (PrimString.string * (nat * J)) :=
   record (field "client" text (field "seq" (@json_schema nat _) (last_field "job" (@json_schema J _)))).
 Definition replied : schema (PrimString.string * (nat * R)) :=
   record (field "client" text (field "seq" (@json_schema nat _) (last_field "reply" (@json_schema R _)))).
+
+(* A job that only reads may be sent as a query, {"query": ...}, without a number, at any time, and its reply is
+   {"reply": ...}: the server serves it and does not keep what it did *)
+Definition query_envelope : schema J := record (last_field "query" (@json_schema J _)).
+Definition query_replied : schema R := record (last_field "reply" (@json_schema R _)).
 
 (* The client: the envelope of its n-th job, and the reply to it *)
 Definition ask (c : PrimString.string) (n : nat) (j : J) : json := write envelope (c, (n, j)).
@@ -547,6 +571,10 @@ Definition reply_to (c : PrimString.string) (n : nat) (v : json) : option R :=
   | None => None
   end.
 
+(* The client: the query of a job that only reads (None for another), and the reply to it *)
+Definition query (j : J) : option json := if reads j then Some (write query_envelope j) else None.
+Definition queried (v : json) : option R := read query_replied v.
+
 (* How the server answers: with a reply, that the envelope is older than its client's last, or that it is not one *)
 Inductive answered := Replied (v : json) | Outdated | Unreadable.
 
@@ -556,7 +584,11 @@ Definition answer (sv : server) (v : json) : server * answered :=
   | Some (c, (n, j)) =>
       let (sv, r) := receive PrimString.eqb serve sv c n j in
       (sv, match r with Some r => Replied (write replied (c, (n, r))) | None => Outdated end)
-  | None => (sv, Unreadable)
+  | None =>
+      match read query_envelope v with
+      | Some j => (sv, if reads j then Replied (write query_replied (snd (serve (state sv) j))) else Unreadable)
+      | None => (sv, Unreadable)
+      end
   end.
 
 (* What the client sends, the server reads, and the reply it gives, the client reads, as the schemas read back what
@@ -572,6 +604,22 @@ Proof. intros RJ sv c n j; unfold answer; rewrite read_ask; reflexivity. Qed.
 
 Theorem reply_to_replied : forall {_ : Roundtrip R} c n r, reply_to c n (write replied (c, (n, r))) = Some r.
 Proof. intros RR c n r; unfold reply_to; cbn -[json_schema]; rewrite !roundtrip, eqb_refl, Nat.eqb_refl; reflexivity. Qed.
+
+(* The jobs that the app says only read do not change the server's state *)
+Definition only_reads := forall s j, reads j = true -> fst (serve s j) = s.
+
+(* So a query is served as an envelope would be, but its reply is not kept: a query is not an envelope, so what holds
+   of the envelopes delivered (answer_all_run) holds with queries among them *)
+Theorem answer_query : forall {_ : Roundtrip J}, only_reads -> forall sv j, reads j = true ->
+  forall q, query j = Some q ->
+  answer sv q = (sv, Replied (write query_replied (snd (serve (state sv) j)))) /\ state sv = fst (serve (state sv) j).
+Proof.
+  intros RJ O sv j T q Q; unfold query in Q; rewrite T in Q; injection Q as <-; split; [| symmetry; apply O, T].
+  unfold answer; cbn -[json_schema]; rewrite roundtrip, T; reflexivity.
+Qed.
+
+Theorem queried_replied : forall {_ : Roundtrip R} r, queried (write query_replied r) = Some r.
+Proof. intros RR r; unfold queried; cbn -[json_schema]; rewrite roundtrip; reflexivity. Qed.
 
 (* What the client takes of the reply to a call (uuu.net's call does so) *)
 Definition reply_of {A} (k : call J R A) (c : PrimString.string) (n : nat) (v : json) : option A :=
@@ -615,7 +663,7 @@ Proof.
   change (answer_all sv (v :: vs)) with (answer_all (fst (answer sv v)) vs).
   change (envelopes (v :: vs))
     with (match read envelope v with Some (c, (n, j)) => (c, n, j) :: envelopes vs | None => envelopes vs end).
-  unfold answer; destruct (read envelope v) as [[c [n j]] |]; [| apply IH].
+  unfold answer; destruct (read envelope v) as [[c [n j]] |]; [| destruct (read query_envelope v); apply IH].
   destruct (receive PrimString.eqb serve sv c n j) as [sv' r] eqn:E; cbn [fst run]; rewrite IH, E; reflexivity.
 Qed.
 
@@ -627,6 +675,7 @@ Extract Inductive nat => int [ "0" "Stdlib.Int.succ" ] "(fun fO fS n -> if n = 0
 Extract Constant PrimString.string => "Stdlib.String.t".
 Extract Constant PrimFloat.float => "Stdlib.Float.t".
 Extract Inlined Constant PrimString.eqb => "Stdlib.String.equal".
+Extract Inlined Constant float_of_Z => "Stdlib.Float.of_int".
 Extract Inductive answered => "Uuu_net.answered" [ "Uuu_net.Replied" "Uuu_net.Outdated" "Uuu_net.Unreadable" ].
 Extract Inductive json =>
   "Uuu_net.json" [ "Uuu_net.Null" "Uuu_net.Bool" "Uuu_net.Int" "Uuu_net.Float" "Uuu_net.Text" "Uuu_net.List" "Uuu_net.Object" ].
@@ -636,6 +685,7 @@ Extract Inductive json =>
    arguments ({"id": ..., "email": ...}, by their names), and one with more is a variant: a constructor without
    arguments is its name ("Load"), one with arguments an object of its name and its arguments ({"Send": {"note": ...}}).
    A single argument without a name (Account : account -> reply) is written as itself ({"Account": {"id": ...}}).
+   A named argument of type option T may be left out: None is not written, and one left out or null is read as None.
    The schema of each argument is found by its type (Json). A constructor or a field may be given another name
    (Weather_block as "weather"). Use it as
      #[export] Instance job_json : Json job := ltac2:(derive_json).
@@ -660,11 +710,23 @@ Ltac2 name_in (names : (ident * constr) list) (n : string) : constr :=
   | None => text_of n
   end.
 
+(* A field of type option T may be left out (optional) *)
 Ltac2 rec fields_of (name : string -> constr) (l : (string * constr) list) :=
   match l with
   | [] => Control.throw (Invalid_argument None)
-  | [(n, ty)] => let n := name n in constr:(@last_field $ty $n (@json_schema $ty _))
-  | (n, ty) :: l => let n := name n in let rest := fields_of name l in constr:(field $n (@json_schema $ty _) $rest)
+  | [(n, ty)] =>
+      let n := name n in
+      lazy_match! ty with
+      | option ?t => constr:(@optional_last $t $n (@json_schema $t _))
+      | _ => constr:(@last_field $ty $n (@json_schema $ty _))
+      end
+  | (n, ty) :: l =>
+      let n := name n in
+      let rest := fields_of name l in
+      lazy_match! ty with
+      | option ?t => constr:(optional $n (@json_schema $t _) $rest)
+      | _ => constr:(field $n (@json_schema $ty _) $rest)
+      end
   end.
 
 (* What a constructor's arguments are written as: one without a name as itself, and named ones as an object *)
@@ -748,5 +810,5 @@ Ltac2 Notation "derive_json" names(list0(seq(ident, "as", constr(pstring)), ",")
      Proof. derive_roundtrip. Qed. *)
 Ltac derive_roundtrip :=
   let x := fresh "x" in
-  intros x; destruct x; unfold json_schema at 1 2; cbn -[json_schema];
-  repeat (rewrite roundtrip; cbn -[json_schema]); reflexivity.
+  intros x; destruct x; repeat match goal with o : option _ |- _ => destruct o end;
+  unfold json_schema at 1 2; cbn -[json_schema]; repeat (rewrite roundtrip; cbn -[json_schema]); reflexivity.

@@ -2,7 +2,9 @@
    travel (main.ml: fetch; test/: a simulated network) *)
 
 (* The envelopes of Rpc.v *)
-let net = Uuu_net.make ~ask:Spec.rpc_ask ~reply_to:Spec.rpc_reply_to
+let net =
+  Uuu_net.make ~ask:Spec.rpc_ask ~reply_to:Spec.rpc_reply_to ~query:Spec.rpc_query
+    ~queried:Spec.rpc_queried
 
 type _ Effect.t +=
   | Call : (Spec.job, Spec.reply, 'a) Uuu_net.call -> ('a, Uuu_net.error) result Effect.t
